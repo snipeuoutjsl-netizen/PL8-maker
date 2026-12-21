@@ -510,7 +510,8 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun saveNow() {
+    /** Writes the project to disk right away, e.g. before the app is replaced by an update. */
+    fun saveNow() {
         val text = json.encodeToString(Project.serializer(), project)
         runCatching {
             val tmp = File(projectFile.parentFile, "project.json.tmp")

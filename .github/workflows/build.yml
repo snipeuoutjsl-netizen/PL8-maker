@@ -37,9 +37,11 @@ jobs:
         run: ./gradlew assembleRelease --console=plain
       - name: Rename APK
         run: |
+          # The in-app updater reads the build number from this name.
           short=$(git rev-parse --short HEAD)
-          cp app/build/outputs/apk/release/app-release.apk "PL8-maker-${short}.apk"
-          echo "APK=PL8-maker-${short}.apk" >> "$GITHUB_ENV"
+          apk="PL8-maker-b${GITHUB_RUN_NUMBER}-${short}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          echo "APK=$apk" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: PL8-maker-apk
@@ -52,7 +54,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="build-${GITHUB_REF_NAME//\//-}"
+          notes=$(git log -1 --format=%s)
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$tag" "$APK" --prerelease --target "$GITHUB_SHA" \
             --title "PL8 maker: latest ${GITHUB_REF_NAME} build" \
-            --notes "Built from $(git rev-parse --short HEAD). On your phone: download the .apk below, open it, and allow installing from your browser if asked."
+            --notes "Build ${GITHUB_RUN_NUMBER}: ${notes}
+
+Already have PL8 maker? Open its menu and choose Check for updates. First install: download the .apk below on your phone, open it, and allow installing from your browser if asked."

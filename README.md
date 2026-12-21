@@ -11,6 +11,13 @@ A music production app (DAW) for Android, built for making EDM on a phone or tab
 Every push to GitHub builds a fresh APK automatically (see `.github/workflows/build.yml`).
 New builds install over old ones and keep your track.
 
+### Updating
+
+After the first install, PL8 maker updates itself. It checks this repository's
+Releases page twice a day and offers new builds; you can also open the **⋮** menu
+and choose **Check for updates**. The first time, Android asks you to allow
+PL8 maker to install apps. Builds are numbered; the menu shows yours.
+
 ## What's in stage 1
 
 - **Channel tree.** Everything plays through **Master**. Groups hold sub-channels, and a group's

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.outlined.AutoFixHigh
@@ -93,6 +94,7 @@ fun PL8App(vm: ProjectViewModel) {
     var showExport by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var showHelp by remember { mutableStateOf(!helpSeen(context)) }
+    val updates = rememberUpdateController(beforeInstall = vm::saveNow)
 
     LaunchedEffect(vm.message) {
         vm.message?.let {
@@ -116,7 +118,7 @@ fun PL8App(vm: ProjectViewModel) {
         containerColor = Pl8Colors.background,
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-            TransportBar(vm, onExport = { showExport = true }, onHelp = { showHelp = true })
+            TransportBar(vm, onExport = { showExport = true }, onHelp = { showHelp = true }, onCheckUpdates = updates::checkNow)
             ToolBar(vm, view)
             Arrangement(vm, view, Modifier.weight(1f).fillMaxWidth())
             ClipBar(vm)
@@ -159,6 +161,7 @@ fun PL8App(vm: ProjectViewModel) {
         onDismiss = { showExport = false },
     )
     if (vm.exportProgress >= 0f) ExportProgress(vm.exportProgress)
+    UpdateDialog(updates)
     if (showHelp) HelpDialog {
         markHelpSeen(context)
         showHelp = false
@@ -168,7 +171,7 @@ fun PL8App(vm: ProjectViewModel) {
 // ---- Transport -------------------------------------------------------------
 
 @Composable
-private fun TransportBar(vm: ProjectViewModel, onExport: () -> Unit, onHelp: () -> Unit) {
+private fun TransportBar(vm: ProjectViewModel, onExport: () -> Unit, onHelp: () -> Unit, onCheckUpdates: () -> Unit) {
     var editBpm by remember { mutableStateOf(false) }
     var editLoop by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -221,6 +224,12 @@ private fun TransportBar(vm: ProjectViewModel, onExport: () -> Unit, onHelp: () 
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("New track") }, onClick = { menu = false; confirmNew = true })
                 DropdownMenuItem(text = { Text("How to use PL8") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null) }, onClick = { menu = false; onHelp() })
+                DropdownMenuItem(
+                    text = { Text("Check for updates") },
+                    leadingIcon = { Icon(Icons.Default.SystemUpdate, null) },
+                    trailingIcon = { Text("build ${com.pl8maker.BuildConfig.VERSION_CODE}", color = Pl8Colors.textDim, fontSize = 12.sp) },
+                    onClick = { menu = false; onCheckUpdates() },
+                )
                 DropdownMenuItem(text = { Text(vm.audioInfo.ifEmpty { "Audio output" }, color = Pl8Colors.textDim, fontSize = 12.sp) }, onClick = { menu = false })
             }
         }

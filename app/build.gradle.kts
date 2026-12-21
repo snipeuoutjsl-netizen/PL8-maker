@@ -14,8 +14,16 @@ android {
         applicationId = "com.pl8maker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // GitHub numbers every build; the in-app updater compares this number
+        // with the newest build on the Releases page.
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.$build"
+        // The Releases page entry this build updates from: builds of main follow
+        // "build-main", builds of another branch follow that branch's entry.
+        val branch = (System.getenv("GITHUB_REF_NAME") ?: "main").replace('/', '-')
+        buildConfigField("String", "UPDATE_TAG", "\"build-$branch\"")
+        buildConfigField("String", "UPDATE_REPO", "\"snipeuoutjsl-netizen/PL8-maker\"")
         ndk {
             // Phones and tablets with 6-8 GB of RAM are all 64-bit ARM.
             // x86_64 is kept so the app also runs in the Android emulator.
@@ -62,6 +70,7 @@ android {
     buildFeatures {
         compose = true
         prefab = true
+        buildConfig = true
     }
 
     compileOptions {

@@ -242,11 +242,21 @@ private fun Ruler(vm: ProjectViewModel, view: TimelineView, tm: TextMeasurer, mo
             val x = view.xOf((bar * beatsPerBar).toDouble())
             drawLine(Pl8Colors.gridBar, Offset(x, size.height * 0.45f), Offset(x, size.height), 1.dp.toPx())
             if (bar % labelEvery == 0) {
-                drawText(tm, "${bar + 1}", Offset(x + 3.dp.toPx(), 2.dp.toPx()), TextStyle(color = Pl8Colors.textDim, fontSize = 10.sp))
+                drawLabel(tm, "${bar + 1}", Offset(x + 3.dp.toPx(), 2.dp.toPx()), TextStyle(color = Pl8Colors.textDim, fontSize = 10.sp))
             }
         }
         drawPlayhead(view.xOf(vm.positionBeats))
     }
+}
+
+/**
+ * Draws a single-line label. Measured without width limits: drawText's own
+ * limit is the space to the right of the label, which is negative (and
+ * throws) for labels that start past the right edge.
+ */
+private fun DrawScope.drawLabel(tm: TextMeasurer, text: String, topLeft: Offset, style: TextStyle) {
+    if (topLeft.x >= size.width || topLeft.y >= size.height) return
+    drawText(tm.measure(text, style, maxLines = 1, softWrap = false), topLeft = topLeft)
 }
 
 private fun DrawScope.drawPlayhead(x: Float) {
@@ -377,7 +387,7 @@ private fun TimelineRow(
             }
             if (w > 28.dp.toPx()) {
                 clipRect(x0, top, x0 + w - 2, top + h) {
-                    drawText(
+                    drawLabel(
                         tm, vm.sampleName(clip.sampleId).substringBeforeLast('.'),
                         Offset(x0 + 4.dp.toPx(), top + 3.dp.toPx()),
                         TextStyle(color = Pl8Colors.text, fontSize = 9.sp, fontWeight = FontWeight.Medium),

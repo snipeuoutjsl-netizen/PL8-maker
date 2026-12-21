@@ -15,7 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -85,7 +86,7 @@ private enum class Panel(val label: String) { Samples("Samples"), Mixer("Mixer")
 @Composable
 fun PL8App(vm: ProjectViewModel) {
     val density = LocalDensity.current
-    val view = remember { TimelineView(with(density) { 22.dp.toPx() }) }
+    val view = remember { TimelineView(with(density) { 16.dp.toPx() }) }
     val snackbar = remember { SnackbarHostState() }
     var panel by remember { mutableStateOf(Panel.Samples) }
     var panelOpen by remember { mutableStateOf(true) }
@@ -114,7 +115,7 @@ fun PL8App(vm: ProjectViewModel) {
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = Pl8Colors.background,
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
             TransportBar(vm, onExport = { showExport = true }, onHelp = { showHelp = true })
             ToolBar(vm, view)
             Arrangement(vm, view, Modifier.weight(1f).fillMaxWidth())
@@ -142,7 +143,21 @@ fun PL8App(vm: ProjectViewModel) {
         }
     }
 
-    if (showExport) ExportDialog(vm) { showExport = false }
+    // The save-location picker must be registered here, on the main screen:
+    // a launcher inside the dialog would be gone by the time Android returns
+    // the chosen file, and the export would silently never start.
+    var exportBits by remember { mutableIntStateOf(24) }
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
+        if (uri != null) vm.export(uri, exportBits)
+    }
+    if (showExport) ExportDialog(
+        vm,
+        onExport = { fileName, bits ->
+            exportBits = bits
+            saveAs.launch(fileName)
+        },
+        onDismiss = { showExport = false },
+    )
     if (vm.exportProgress >= 0f) ExportProgress(vm.exportProgress)
     if (showHelp) HelpDialog {
         markHelpSeen(context)
@@ -370,7 +385,7 @@ private fun Stepper(label: String, value: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun ExportDialog(vm: ProjectViewModel, onDismiss: () -> Unit) {
+private fun ExportDialog(vm: ProjectViewModel, onExport: (fileName: String, bits: Int) -> Unit, onDismiss: () -> Unit) {
     data class Format(val bits: Int, val title: String, val detail: String)
     val formats = listOf(
         Format(24, "WAV 24-bit (recommended)", "Studio quality. Best for SoundCloud, distributors and mastering."),
@@ -379,9 +394,6 @@ private fun ExportDialog(vm: ProjectViewModel, onDismiss: () -> Unit) {
     )
     var choice by remember { mutableStateOf(formats[0]) }
     var name by remember { mutableStateOf(vm.project.name.takeIf { it != "Untitled" } ?: "PL8 track") }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
-        if (uri != null) vm.export(uri, choice.bits)
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Export track") },
@@ -404,7 +416,7 @@ private fun ExportDialog(vm: ProjectViewModel, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                launcher.launch(name.trim().ifEmpty { "PL8 track" }.removeSuffix(".wav") + ".wav")
+                onExport(name.trim().ifEmpty { "PL8 track" }.removeSuffix(".wav") + ".wav", choice.bits)
                 onDismiss()
             }) { Text("Choose where to save") }
         },

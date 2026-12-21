@@ -231,11 +231,14 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
         if (NativeEngine.isPlaying()) {
             NativeEngine.stop()
         } else {
-            NativeEngine.setPosition(if (project.loopEnabled) project.loopStartBeat else 0.0)
+            seek(if (project.loopEnabled) project.loopStartBeat else 0.0)
         }
     }
 
-    fun seek(beat: Double) = NativeEngine.setPosition(max(0.0, beat))
+    fun seek(beat: Double) {
+        NativeEngine.setPosition(max(0.0, beat))
+        positionBeats = NativeEngine.getPosition()  // show it right away, even when idle
+    }
 
     fun setBpm(bpm: Double) = update { it.copy(bpm = bpm.coerceIn(40.0, 300.0)) }
 
@@ -254,11 +257,16 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
             // Fast attack, smooth fall, like a hardware meter.
             levels = ids.withIndex().associate { (i, id) ->
                 val prev = levels[id] ?: (0f to 0f)
-                id to (max(raw[i * 2], prev.first * 0.8f) to max(raw[i * 2 + 1], prev.second * 0.8f))
+                fun fall(v: Float) = if (v < 0.001f) 0f else v * 0.8f
+                id to (max(raw[i * 2], fall(prev.first)) to max(raw[i * 2 + 1], fall(prev.second)))
             }
-            meters = levels
+            // Only redraw meters when they change: no work while silent.
+            if (levels != meters) meters = levels
             if (tick++ % 30 == 0) audioInfo = NativeEngine.outputInfo()
-            delay(33)
+            // ~30 updates a second while there is something to show, a few
+            // a second when idle to save battery.
+            val busy = playing || levels.values.any { it.first > 0f || it.second > 0f }
+            delay(if (busy) 33 else 150)
         }
     }
 

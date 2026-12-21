@@ -43,6 +43,12 @@ struct ChannelParams {
     std::atomic<float> peakL{0.0f};  // post-fader peak since last read
     std::atomic<float> peakR{0.0f};
     std::atomic<int> voices{0};  // sounding voices, written by the audio thread
+    // Sidechain ducking: this channel turns down whenever the source channel
+    // (and everything inside it, if it's a group) hits. -1 = off.
+    std::atomic<int> scSource{-1};
+    std::atomic<float> scDepth{0.0f};     // 0..1: how far it ducks
+    std::atomic<float> scRelease{0.15f};  // seconds to come back up
+    std::atomic<float> scDuck{0.0f};      // deepest duck since last read, for the UI
 };
 
 struct ClipSpec {
@@ -99,6 +105,10 @@ public:
 
     // ---- Live parameters (control thread, cheap, no rebuild) ----
     void setChannelParams(int channelId, float gainLinear, float pan, bool mute, bool solo);
+    // Ducks `channelId` from `sourceId` (-1 turns it off). depth 0..1, release in seconds.
+    void setSidechain(int channelId, int sourceId, float depth, float releaseSeconds);
+    // How far the channel ducked since the previous call, 0 (not at all) .. 1.
+    float readDuck(int channelId);
     // Returns the peak since the previous call, or 0 for unknown channels.
     void readPeak(int channelId, float* left, float* right);
 

@@ -175,6 +175,19 @@ JNIEXPORT void JNICALL FN(setChannelParams)(JNIEnv*, jobject, jint id, jfloat ga
     engine().setChannelParams(id, gain, pan, mute, solo);
 }
 
+JNIEXPORT void JNICALL FN(setSidechain)(JNIEnv*, jobject, jint id, jint source, jfloat depth, jfloat release) {
+    engine().setSidechain(id, source, depth, release);
+}
+
+JNIEXPORT void JNICALL FN(readDucks)(JNIEnv* env, jobject, jintArray ids, jfloatArray out) {
+    const jsize n = std::min(env->GetArrayLength(ids), env->GetArrayLength(out));
+    std::vector<jint> idv(n);
+    env->GetIntArrayRegion(ids, 0, n, idv.data());
+    std::vector<float> ducks(n);
+    for (jsize i = 0; i < n; ++i) ducks[i] = engine().readDuck(idv[i]);
+    env->SetFloatArrayRegion(out, 0, n, ducks.data());
+}
+
 JNIEXPORT void JNICALL FN(readPeaks)(JNIEnv* env, jobject, jintArray ids, jfloatArray out) {
     auto idv = ints(env, ids);
     std::vector<float> peaks(idv.size() * 2);

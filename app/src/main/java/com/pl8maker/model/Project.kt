@@ -23,9 +23,25 @@ data class Channel(
     val collapsed: Boolean = false,
     /** Plays the notes of pattern clips on this channel. */
     val instrument: Instrument? = null,
+    /** Ducks this channel whenever another one (usually the kick) hits. */
+    val sidechain: Sidechain? = null,
 ) {
     val isMaster: Boolean get() = parentId == null
 }
+
+/**
+ * Sidechain "pump": the channel turns down by [amount] each time [sourceId]
+ * hits, then comes back up over [releaseMs]. Kept when switched off, so the
+ * settings come back when it's switched on again.
+ */
+@Serializable
+data class Sidechain(
+    val sourceId: Int,
+    val enabled: Boolean = true,
+    /** 0..1: how far it ducks. */
+    val amount: Float = 0.8f,
+    val releaseMs: Float = 180f,
+)
 
 @Serializable
 data class SampleRef(

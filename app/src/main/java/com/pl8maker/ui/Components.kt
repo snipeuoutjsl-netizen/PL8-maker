@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -45,6 +46,7 @@ object Pl8Colors {
     val playhead = Color(0xFFFFFFFF)
     val mute = Color(0xFFFFB13B)
     val solo = Color(0xFF4DA3FF)
+    val sidechain = Color(0xFFB07CFF)
     val loop = Color(0x334DA3FF)
     val meterLow = Color(0xFF4CD964)
     val meterMid = Color(0xFFFFD60A)
@@ -149,6 +151,28 @@ fun LevelMeter(level: () -> Pair<Float, Float>, modifier: Modifier = Modifier) {
                 drawRect(c, Offset(0f, i * h + 0.5f), Size(size.width * f, h - 1f))
             }
         }
+    }
+}
+
+/**
+ * Sidechain button. When on, it lights up with each duck, so you can see the
+ * pump. [duck] is read while drawing only, so it doesn't recompose.
+ */
+@Composable
+fun SidechainChip(on: Boolean, duck: () -> Float, modifier: Modifier = Modifier, label: String = "SC", onClick: () -> Unit) {
+    val duckNow by rememberUpdatedState(duck)
+    Box(
+        modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Pl8Colors.surfaceHigh)
+            .drawBehind {
+                if (on) drawRect(Pl8Colors.sidechain.copy(alpha = 0.35f + 0.65f * duckNow().coerceIn(0f, 1f)))
+            }
+            .border(1.dp, if (on) Pl8Colors.sidechain else Pl8Colors.gridBar, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (on) Color.Black else Pl8Colors.textDim, maxLines = 1)
     }
 }
 

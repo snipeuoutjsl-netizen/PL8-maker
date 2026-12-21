@@ -179,6 +179,13 @@ private fun ChannelHeader(vm: ProjectViewModel, channel: Channel, depth: Int, ha
                 Spacer(Modifier.height(3.dp))
                 LevelMeter({ vm.meters[channel.id] ?: (0f to 0f) }, Modifier.fillMaxWidth().height(5.dp))
             }
+            // Channels with a sidechain show its button here too.
+            if (channel.sidechain != null) {
+                SidechainChip(channel.sidechain.enabled, { vm.ducks[channel.id] ?: 0f }, Modifier.size(22.dp, 20.dp)) {
+                    vm.toggleSidechain(channel.id)
+                }
+                Spacer(Modifier.width(3.dp))
+            }
             ToggleChip("M", channel.mute, Pl8Colors.mute, 20.dp) { vm.toggleMute(channel.id) }
             Spacer(Modifier.width(3.dp))
             ToggleChip("S", channel.solo, Pl8Colors.solo, 20.dp) { vm.toggleSolo(channel.id) }
@@ -207,6 +214,16 @@ fun ChannelMenu(vm: ProjectViewModel, channel: Channel, expanded: Boolean, onDis
                 vm.deleteChannel(channel.id)
                 onDismiss()
             })
+        }
+        if (!channel.isMaster) {
+            DropdownMenuItem(
+                text = { Text(if (channel.sidechain == null) "Add sidechain (duck to the kick)" else "Sidechain settings…") },
+                onClick = {
+                    if (channel.sidechain == null) vm.toggleSidechain(channel.id)
+                    vm.requestChannelTab = true
+                    onDismiss()
+                },
+            )
         }
         DropdownMenuItem(text = { Text("More in the Channel tab…", color = Pl8Colors.textDim) }, onClick = {
             vm.requestChannelTab = true

@@ -30,6 +30,7 @@ import com.pl8maker.model.MASTER_ID
 import com.pl8maker.model.Palette
 import com.pl8maker.model.Project
 import com.pl8maker.model.SampleRef
+import com.pl8maker.model.Sidechain
 import com.pl8maker.model.dbToGain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -82,6 +83,8 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
         private set
     /** Meter levels (0..1+, linear) by channel id, left and right. */
     var meters by mutableStateOf<Map<Int, Pair<Float, Float>>>(emptyMap())
+    /** How far each sidechained channel is ducking right now, 0..1. */
+    var ducks by mutableStateOf<Map<Int, Float>>(emptyMap())
         private set
 
     /** Waveform overview and length (seconds) of each loaded sample. */
@@ -164,6 +167,8 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun syncParams(c: Channel) {
         NativeEngine.setChannelParams(c.id, dbToGain(c.volumeDb), c.pan, c.mute, c.solo)
+        val sc = c.sidechain
+        NativeEngine.setSidechain(c.id, if (sc != null && sc.enabled) sc.sourceId else -1, sc?.amount ?: 0f, (sc?.releaseMs ?: 180f) / 1000f)
     }
 
     private fun syncClips(p: Project) {
@@ -320,6 +325,13 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Only redraw meters when they change: no work while silent.
             if (levels != meters) meters = levels
+            val scIds = project.channels.filter { it.sidechain?.enabled == true }.map { it.id }.toIntArray()
+            if (scIds.isNotEmpty() || ducks.isNotEmpty()) {
+                val d = FloatArray(scIds.size)
+                NativeEngine.readDucks(scIds, d)
+                val newDucks = scIds.withIndex().associate { (i, id) -> id to max(d[i], (ducks[id] ?: 0f) * 0.7f).let { if (it < 0.01f) 0f else it } }
+                if (newDucks != ducks) ducks = newDucks
+            }
             if (tick++ % 30 == 0) audioInfo = NativeEngine.outputInfo()
             // ~30 updates a second while there is something to show, a few
             // a second when idle to save battery.
@@ -399,6 +411,45 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleSolo(id: Int) = editChannel(id) { it.copy(solo = !it.solo) }
     fun setVolume(id: Int, db: Float) = editChannel(id, coalesce = "vol$id") { it.copy(volumeDb = db) }
     fun setPan(id: Int, pan: Float) = editChannel(id, coalesce = "pan$id") { it.copy(pan = pan) }
+
+    // ---- Sidechain -------------------------------------------------------------
+
+    /** Turns ducking on or off; the first time, it picks the kick (or drums) as the trigger. */
+    fun toggleSidechain(id: Int) = editChannel(id) { c ->
+        val sc = c.sidechain
+        if (sc == null) c.copy(sidechain = Sidechain(sourceId = guessSidechainSource(id) ?: return@editChannel c))
+        else c.copy(sidechain = sc.copy(enabled = !sc.enabled))
+    }
+
+    fun setSidechainSource(id: Int, sourceId: Int) =
+        editChannel(id) { c -> c.copy(sidechain = (c.sidechain ?: Sidechain(sourceId)).copy(sourceId = sourceId, enabled = true)) }
+
+    fun setSidechainAmount(id: Int, amount: Float) =
+        editChannel(id, coalesce = "scAmt$id") { c -> c.copy(sidechain = c.sidechain?.copy(amount = amount.coerceIn(0f, 1f))) }
+
+    fun setSidechainRelease(id: Int, ms: Float) =
+        editChannel(id, coalesce = "scRel$id") { c -> c.copy(sidechain = c.sidechain?.copy(releaseMs = ms.coerceIn(20f, 1000f))) }
+
+    /**
+     * Channels that can trigger [id]'s sidechain: anything but itself, what's
+     * inside it and the groups it sits in (those already contain its own sound).
+     */
+    fun sidechainSources(id: Int): List<Channel> {
+        val excluded = project.subtreeIds(id).toMutableSet()
+        var up = project.channel(id)?.parentId
+        while (up != null) {
+            excluded += up
+            up = project.channel(up)?.parentId
+        }
+        return project.ordered().map { it.first }.filter { it.id !in excluded }
+    }
+
+    private fun guessSidechainSource(id: Int): Int? {
+        val options = sidechainSources(id)
+        return (options.firstOrNull { it.name.contains("kick", ignoreCase = true) }
+            ?: options.firstOrNull { it.name.contains("drum", ignoreCase = true) }
+            ?: options.firstOrNull())?.id
+    }
 
     private fun editChannel(id: Int, undoable: Boolean = true, coalesce: String? = null, change: (Channel) -> Channel) {
         val edit: (Project) -> Project = { p -> p.copy(channels = p.channels.map { if (it.id == id) change(it) else it }) }

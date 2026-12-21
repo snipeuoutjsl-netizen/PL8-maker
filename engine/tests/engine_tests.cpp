@@ -447,7 +447,59 @@ static void testConcurrentLiveNotes() {
     audio.join();
 }
 
+// Bass ducks whenever the Drums group (here: its kick) hits, even with the
+// kick muted ("ghost kick") or the bass soloed, then comes back up.
+static void testSidechainDucksFromGroup() {
+    Engine e;
+    buildTree(e);
+    std::vector<float> kick(static_cast<size_t>(0.02 * kEngineSampleRate), 0.9f);  // 20 ms hit
+    e.loadSample(8, kick.data(), static_cast<int64_t>(kick.size()), 1, kEngineSampleRate);
+    loadSine(e, 9, 220.0, 2.0);
+    e.setClips({{2, 8, 0.0, 1.0f}, {4, 9, 0.0, 1.0f}});
+    e.setChannelParams(2, 1.0f, 0.0f, true, false);  // kick muted: only bass is heard
+
+    const auto ms = [](double t) { return static_cast<size_t>(t * kEngineSampleRate / 1000.0); };
+    auto render = [&]() {
+        e.setPositionBeats(0);
+        e.play();
+        auto out = run(e, ms(600));
+        e.stop();
+        return out;
+    };
+
+    auto dry = render();
+    CHECK(peakIn(dry, ms(5), ms(20)) > 0.45f);
+
+    e.setSidechain(4, 1, 1.0f, 0.2f);
+    auto out = render();
+    CHECK(peakIn(out, ms(5), ms(20)) < 0.05f);    // ducked while the kick plays
+    CHECK(peakIn(out, ms(450), ms(500)) > 0.45f);  // back up after the release
+    CHECK(e.readDuck(4) > 0.9f);
+
+    // Half depth: about half the level under the kick.
+    e.setSidechain(4, 1, 0.5f, 0.2f);
+    out = render();
+    CHECK_NEAR(peakIn(out, ms(5), ms(20)), 0.25f, 0.05f);
+
+    // Soloing the bass keeps the pump.
+    e.setSidechain(4, 1, 1.0f, 0.2f);
+    e.setChannelParams(4, 1.0f, 0.0f, false, true);
+    out = render();
+    CHECK(peakIn(out, ms(5), ms(20)) < 0.05f);
+
+    // Off again.
+    e.setSidechain(4, -1, 1.0f, 0.2f);
+    out = render();
+    CHECK(peakIn(out, ms(5), ms(20)) > 0.45f);
+
+    // A channel can't duck itself.
+    e.setSidechain(4, 4, 1.0f, 0.2f);
+    out = render();
+    CHECK(peakIn(out, ms(5), ms(20)) > 0.45f);
+}
+
 int main() {
+    testSidechainDucksFromGroup();
     testSamplerPlaysNotesAtPitch();
     testDrumRackPadsAndChoke();
     testLiveNotesWhileStopped();

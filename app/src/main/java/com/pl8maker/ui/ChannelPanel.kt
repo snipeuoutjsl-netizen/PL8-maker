@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,6 +24,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,7 +42,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pl8maker.ProjectViewModel
+import com.pl8maker.model.Channel
 import com.pl8maker.model.Palette
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Settings for the selected channel: name, colour and where it sits in the tree. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -91,6 +97,11 @@ fun ChannelPanel(vm: ProjectViewModel, modifier: Modifier = Modifier) {
                     )
                 }
             }
+            Spacer(Modifier.height(14.dp))
+        }
+
+        if (!channel.isMaster) {
+            SidechainSection(vm, channel)
             Spacer(Modifier.height(14.dp))
         }
 
@@ -149,5 +160,97 @@ fun ChannelPanel(vm: ProjectViewModel, modifier: Modifier = Modifier) {
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * Sidechain ("pump"): the channel dips each time the trigger channel hits.
+ * The classic EDM use is bass, pads and chords ducking to the kick.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SidechainSection(vm: ProjectViewModel, channel: Channel) {
+    val sc = channel.sidechain
+    val on = sc?.enabled == true
+    val sources = vm.sidechainSources(channel.id)
+    val source = sc?.let { vm.project.channel(it.sourceId) }
+    var pick by remember { mutableStateOf(false) }
+
+    Text("Sidechain (pump)", fontSize = 12.sp, color = Pl8Colors.textDim)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SidechainChip(on, { vm.ducks[channel.id] ?: 0f }, Modifier.size(width = 96.dp, height = 30.dp), label = if (on) "ON" else "OFF") {
+            vm.toggleSidechain(channel.id)
+        }
+        Box {
+            Pill(
+                when {
+                    sc == null -> "Triggered by…"
+                    source == null || source.id !in sources.map { it.id } -> "Choose a trigger ▾"
+                    else -> "Triggered by: ${source.name} ▾"
+                },
+                enabled = sources.isNotEmpty(),
+            ) { pick = true }
+            DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
+                val depthOf = vm.project.ordered().associate { it.first.id to it.second }
+                sources.forEach { c ->
+                    DropdownMenuItem(
+                        text = { Text("  ".repeat((depthOf[c.id] ?: 1) - 1) + c.name) },
+                        leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(Color(c.color))) },
+                        onClick = {
+                            vm.setSidechainSource(channel.id, c.id)
+                            pick = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+    if (sc != null) {
+        Spacer(Modifier.height(4.dp))
+        LabeledSlider("Amount", "${(sc.amount * 100).roundToInt()}%", sc.amount, 0f..1f, on) {
+            vm.setSidechainAmount(channel.id, it)
+        }
+        LabeledSlider("Release", "${sc.releaseMs.roundToInt()} ms", sc.releaseMs, 20f..1000f, on) {
+            vm.setSidechainRelease(channel.id, it)
+        }
+        val bpm = vm.project.bpm
+        val beatMs = 60000.0 / bpm
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Release presets in note lengths, so the pump breathes with the tempo.
+            listOf("1/16" to 0.25, "1/8" to 0.5, "1/4" to 1.0).forEach { (label, beats) ->
+                val ms = (beatMs * beats).toFloat().coerceIn(20f, 1000f)
+                Pill("Release $label", selected = abs(sc.releaseMs - ms) < 1f, enabled = on) {
+                    vm.setSidechainRelease(channel.id, ms)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "Turns this channel down each time the trigger hits, then lets it swell back: " +
+            "the EDM \"pump\". Usually bass, pads and chords are triggered by the kick. " +
+            "It still works with the trigger muted, so a silent \"ghost kick\" can drive the pump.",
+        fontSize = 12.sp, color = Pl8Colors.textDim,
+    )
+}
+
+@Composable
+private fun LabeledSlider(
+    label: String,
+    value: String,
+    v: Float,
+    range: ClosedFloatingPointRange<Float>,
+    enabled: Boolean,
+    onChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 13.sp, color = Pl8Colors.text, modifier = Modifier.width(64.dp))
+        Slider(
+            value = v.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range, enabled = enabled,
+            colors = SliderDefaults.colors(thumbColor = Pl8Colors.sidechain, activeTrackColor = Pl8Colors.sidechain),
+            modifier = Modifier.weight(1f),
+        )
+        Text(value, fontSize = 12.sp, color = Pl8Colors.textDim, modifier = Modifier.width(56.dp))
     }
 }

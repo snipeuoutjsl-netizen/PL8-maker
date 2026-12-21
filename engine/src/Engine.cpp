@@ -33,6 +33,7 @@ struct RenderGraph {
     std::vector<std::shared_ptr<const SampleBuffer>> samplesKeepAlive;
     std::vector<const SampleBuffer*> samplePtrs;  // sorted, for voice checks
     std::vector<float> buffers;      // per node: L block then R block
+    std::vector<float> keys;         // per node: its own sound plus its children's, mono, for sidechain
     std::vector<float> scratch = std::vector<float>(2 * kMaxBlockFrames);
     std::vector<uint8_t> soloChain;  // per node scratch
     double samplesPerBeat = 0.0;
@@ -43,6 +44,7 @@ struct RenderGraph {
 
     float* left(size_t i) { return &buffers[i * 2 * kMaxBlockFrames]; }
     float* right(size_t i) { return &buffers[i * 2 * kMaxBlockFrames + kMaxBlockFrames]; }
+    float* key(size_t i) { return &keys[i * kMaxBlockFrames]; }
 
     int indexOf(int channelId) const {
         for (size_t i = 0; i < nodes.size(); ++i) {
@@ -88,8 +90,7 @@ void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool playi
         float* L = g.left(ri);
         float* R = g.right(ri);
 
-        const bool audible = !anySolo || g.soloChain[ri];
-        if (playing && audible) {
+        if (playing) {
             for (const GraphClip& c : node.clips) {
                 const SampleBuffer* s = c.sample;
                 const int64_t clipEnd = c.start + s->frames;
@@ -124,18 +125,74 @@ void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool playi
                     noteOn(st, node.instrument, it->pitch, it->velocity, static_cast<int>(it->start - pos), it->end, true);
                 }
             }
-            if (audible) {
-                renderVoices(st, pos, frames, L, R);
-            } else {
-                // Keep time moving for silenced voices, but don't hear them.
-                std::memset(g.scratch.data(), 0, sizeof(float) * 2 * kMaxBlockFrames);
-                renderVoices(st, pos, frames, g.scratch.data(), g.scratch.data() + kMaxBlockFrames);
-            }
+            renderVoices(st, pos, frames, L, R);
             if (live) node.params->voices.store(activeVoices(st), std::memory_order_relaxed);
         }
+    }
 
+    // Sidechain keys: each channel's own sound, plus its children's, before
+    // faders, mute and solo. So a muted kick still pumps the bass ("ghost
+    // kick"), and soloing the bass still lets you hear the pump.
+    for (size_t i = 0; i < n; ++i) {
+        float* K = g.key(i);
+        const float* L = g.left(i);
+        const float* R = g.right(i);
+        for (int f = 0; f < frames; ++f) K[f] = 0.5f * (L[f] + R[f]);
+    }
+    for (size_t ri = n; ri-- > 1;) {
+        const int p = g.nodes[ri].parent;
+        if (p < 0) continue;
+        float* PK = g.key(p);
+        const float* K = g.key(ri);
+        for (int f = 0; f < frames; ++f) PK[f] += K[f];
+    }
+
+    // Solo: a channel that isn't soloed (directly or through a parent) loses
+    // its own sound; its children are decided on their own.
+    if (anySolo) {
+        for (size_t i = 0; i < n; ++i) {
+            if (g.soloChain[i]) continue;
+            std::memset(g.left(i), 0, sizeof(float) * frames);
+            std::memset(g.right(i), 0, sizeof(float) * frames);
+        }
+    }
+
+    // Now mix bottom-up: sidechain, fader and pan, then into the parent.
+    for (size_t ri = n; ri-- > 0;) {
+        GraphNode& node = g.nodes[ri];
+        float* L = g.left(ri);
+        float* R = g.right(ri);
         ChannelParams& p = *node.params;
         ChannelState& sm = *node.state;
+
+        const int scId = p.scSource.load(std::memory_order_relaxed);
+        const float depth = std::clamp(p.scDepth.load(std::memory_order_relaxed), 0.0f, 1.0f);
+        const int src = (scId >= 0 && depth > 0.0f) ? g.indexOf(scId) : -1;
+        if (src >= 0 && src != static_cast<int>(ri)) {
+            // Fast attack so the duck lands with the kick; the release sets the pump.
+            const float release = std::clamp(p.scRelease.load(std::memory_order_relaxed), 0.01f, 2.0f);
+            const float atk = 1.0f - std::exp(-1.0f / (0.002f * kEngineSampleRate));
+            const float rel = 1.0f - std::exp(-1.0f / (release * 0.25f * kEngineSampleRate));
+            constexpr float kThreshold = 0.1f;  // about -20 dBFS: anything louder ducks fully
+            const float* K = g.key(src);
+            float gsc = sm.scGain;
+            float lowest = 1.0f;
+            for (int f = 0; f < frames; ++f) {
+                const float hit = std::min(1.0f, std::abs(K[f]) / kThreshold);
+                const float target = 1.0f - depth * hit;
+                gsc += (target - gsc) * (target < gsc ? atk : rel);
+                L[f] *= gsc;
+                R[f] *= gsc;
+                lowest = std::min(lowest, gsc);
+            }
+            sm.scGain = gsc;
+            if (live && 1.0f - lowest > p.scDuck.load(std::memory_order_relaxed)) {
+                p.scDuck.store(1.0f - lowest, std::memory_order_relaxed);
+            }
+        } else {
+            sm.scGain = 1.0f;
+        }
+
         const bool muted = p.mute.load(std::memory_order_relaxed);
         const float gain = muted ? 0.0f : p.gain.load(std::memory_order_relaxed);
         const float pan = std::clamp(p.pan.load(std::memory_order_relaxed), -1.0f, 1.0f);
@@ -355,6 +412,22 @@ void Engine::setChannelParams(int channelId, float gainLinear, float pan, bool m
     p.solo.store(solo);
 }
 
+void Engine::setSidechain(int channelId, int sourceId, float depth, float releaseSeconds) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = params_.find(channelId);
+    if (it == params_.end()) return;
+    ChannelParams& p = *it->second;
+    p.scDepth.store(std::clamp(depth, 0.0f, 1.0f));
+    p.scRelease.store(std::clamp(releaseSeconds, 0.01f, 2.0f));
+    p.scSource.store(sourceId == channelId ? -1 : sourceId);
+}
+
+float Engine::readDuck(int channelId) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = params_.find(channelId);
+    return it == params_.end() ? 0.0f : it->second->scDuck.exchange(0.0f);
+}
+
 void Engine::readPeak(int channelId, float* left, float* right) {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = params_.find(channelId);
@@ -476,6 +549,7 @@ RenderGraph* Engine::buildGraph(bool forExport) const {
 
     g->buffers.assign(g->nodes.size() * 2 * kMaxBlockFrames, 0.0f);
     g->soloChain.assign(g->nodes.size(), 0);
+    g->keys.assign(g->nodes.size() * kMaxBlockFrames, 0.0f);
     return g;
 }
 

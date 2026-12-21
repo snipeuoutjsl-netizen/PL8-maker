@@ -42,6 +42,12 @@ object NativeEngine {
     /** Fills [out] with left/right peaks (since the last call) for each id. */
     external fun readPeaks(ids: IntArray, out: FloatArray)
 
+    /** Ducks channel [id] whenever channel [source] hits (-1 = off). depth 0..1, release in seconds. */
+    external fun setSidechain(id: Int, source: Int, depth: Float, release: Float)
+
+    /** How far each channel ducked since the last call, 0..1. */
+    external fun readDucks(ids: IntArray, out: FloatArray)
+
     external fun play()
     external fun stop()
     external fun isPlaying(): Boolean

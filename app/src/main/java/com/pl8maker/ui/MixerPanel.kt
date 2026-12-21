@@ -95,6 +95,18 @@ private fun Strip(vm: ProjectViewModel, channel: Channel, depth: Int, isGroup: B
             ToggleChip("M", channel.mute, Pl8Colors.mute) { vm.toggleMute(channel.id) }
             ToggleChip("S", channel.solo, Pl8Colors.solo) { vm.toggleSolo(channel.id) }
         }
+        if (!channel.isMaster) {
+            Spacer(Modifier.height(4.dp))
+            SidechainChip(
+                on = channel.sidechain?.enabled == true,
+                duck = { vm.ducks[channel.id] ?: 0f },
+                label = "SIDECHAIN",
+                modifier = Modifier.fillMaxWidth().height(20.dp),
+            ) {
+                vm.selectedChannelId = channel.id
+                vm.toggleSidechain(channel.id)
+            }
+        }
     }
 }
 

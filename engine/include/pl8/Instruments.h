@@ -116,6 +116,7 @@ struct Voice {
 struct ChannelState {
     float smoothL = 1.0f, smoothR = 1.0f;  // fader smoothing
     bool smoothInit = false;
+    float scGain = 1.0f;  // sidechain ducking gain
     std::array<Voice, kMaxVoices> voices;
     uint32_t clock = 0;
 };

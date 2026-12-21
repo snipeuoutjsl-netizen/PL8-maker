@@ -19,6 +19,7 @@
 #include <mutex>
 #include <vector>
 
+#include "pl8/Instruments.h"
 #include "pl8/Mailbox.h"
 
 namespace pl8 {
@@ -33,7 +34,7 @@ struct SampleBuffer {
 };
 
 // Live parameters of one channel. Written by the control thread, read by the
-// audio thread. Smoothing state belongs to the audio thread.
+// audio thread.
 struct ChannelParams {
     std::atomic<float> gain{1.0f};  // linear
     std::atomic<float> pan{0.0f};   // -1 (left) .. +1 (right)
@@ -41,9 +42,7 @@ struct ChannelParams {
     std::atomic<bool> solo{false};
     std::atomic<float> peakL{0.0f};  // post-fader peak since last read
     std::atomic<float> peakR{0.0f};
-    float smoothL = 1.0f;  // audio thread only
-    float smoothR = 1.0f;
-    bool smoothInit = false;
+    std::atomic<int> voices{0};  // sounding voices, written by the audio thread
 };
 
 struct ClipSpec {
@@ -51,6 +50,22 @@ struct ClipSpec {
     int sampleId;
     double startBeat;
     float gain;  // linear
+};
+
+// A note for the timeline, in beats from the start of the song.
+struct NoteSpec {
+    int channelId;
+    double startBeat;
+    double lengthBeats;
+    int pitch;       // MIDI note number, 60 = middle C
+    float velocity;  // 0..1
+};
+
+// A note played live (on-screen keys, pads, MIDI keyboard).
+struct LiveNote {
+    int channelId;
+    int pitch;
+    float velocity;  // 0 = note off
 };
 
 enum class ExportFormat { Pcm16 = 16, Pcm24 = 24, Float32 = 32 };
@@ -76,6 +91,9 @@ public:
     // before their children.
     void setChannels(const std::vector<int>& ids, const std::vector<int>& parents);
     void setClips(const std::vector<ClipSpec>& clips);
+    void setNotes(const std::vector<NoteSpec>& notes);
+    // Sets (or, with type None, removes) the instrument on a channel.
+    void setInstrument(int channelId, const InstrumentSpec& spec);
     void setTempo(double bpm);
     void setLoop(bool enabled, double startBeat, double endBeat);
 
@@ -90,6 +108,15 @@ public:
     bool isPlaying() const { return playing_.load(); }
     void setPositionBeats(double beat);
     double positionBeats() const;
+
+    // ---- Live playing (any thread; never blocks the audio thread) ----
+    void liveNote(int channelId, int pitch, float velocity);
+    // Voices sounding on a channel (for tests and meters).
+    int voiceCount(int channelId);
+
+    // ---- Analysis ----
+    // Slice points (0..1) at the hits in a sample, for slicing in the Sampler.
+    std::vector<double> detectSlices(int sampleId, int maxSlices) const;
 
     // ---- Sample preview (browser audition) ----
     void preview(int sampleId);
@@ -110,8 +137,9 @@ public:
 
 private:
     void rebuild();
-    RenderGraph* buildGraph() const;
+    RenderGraph* buildGraph(bool forExport) const;
     std::shared_ptr<ChannelParams> paramsFor(int channelId);
+    double tailSecondsFor(const InstrumentSpec& spec) const;
 
     mutable std::mutex mu_;  // guards the control-side model below
 
@@ -121,6 +149,9 @@ private:
     std::vector<int> channelIds_;
     std::vector<int> channelParents_;
     std::vector<ClipSpec> clips_;
+    std::vector<NoteSpec> notes_;
+    std::map<int, InstrumentSpec> instruments_;
+    std::map<int, std::shared_ptr<ChannelState>> states_;  // live voices per channel
     double bpm_ = 128.0;
     bool loopEnabled_ = false;
     double loopStart_ = 0.0;
@@ -135,8 +166,15 @@ private:
     std::atomic<double> seekRequestBeats_{-1.0};
     std::atomic<double> samplesPerBeat_{0.0};
 
+    // Live notes: any number of producers (serialised by liveMu_), one consumer.
+    std::mutex liveMu_;
+    SpscRing<LiveNote, 1024> liveQueue_;
+
     // Audio-thread state.
     int64_t previewPos_ = 0;
+    bool wasPlaying_ = false;
+    int64_t expectedPos_ = -1;
+
 
     std::atomic<float> exportProgress_{0.0f};
 };

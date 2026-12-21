@@ -63,6 +63,7 @@ import com.pl8maker.Tool
 import com.pl8maker.model.Channel
 import com.pl8maker.model.Clip
 import com.pl8maker.model.MASTER_ID
+import com.pl8maker.model.Note
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -259,6 +260,25 @@ private fun DrawScope.drawLabel(tm: TextMeasurer, text: String, topLeft: Offset,
     drawText(tm.measure(text, style, maxLines = 1, softWrap = false), topLeft = topLeft)
 }
 
+/** Mini piano roll inside a pattern clip on the timeline. */
+private fun DrawScope.drawPatternNotes(notes: List<Note>, length: Double, x0: Float, top: Float, w: Float, h: Float, color: Color) {
+    if (notes.isEmpty() || length <= 0) return
+    val lo = notes.minOf { it.pitch }
+    val hi = notes.maxOf { it.pitch }
+    val rows = (hi - lo + 1).coerceAtLeast(6)
+    val areaTop = top + h * 0.3f
+    val rowH = (h * 0.65f) / rows
+    clipRect(x0, top, x0 + w, top + h) {
+        for (n in notes) {
+            if (n.start >= length) continue
+            val nx = x0 + (n.start / length * w).toFloat()
+            val nw = (minOf(n.length, length - n.start) / length * w).toFloat().coerceAtLeast(2f)
+            val ny = areaTop + (hi - n.pitch + (rows - (hi - lo + 1)) / 2) * rowH
+            drawRect(color, Offset(nx, ny), Size(nw, rowH.coerceAtLeast(2f)))
+        }
+    }
+}
+
 private fun DrawScope.drawPlayhead(x: Float) {
     if (x < 0 || x > size.width) return
     drawLine(Pl8Colors.playhead, Offset(x, 0f), Offset(x, size.height), 1.5f.dp.toPx())
@@ -286,7 +306,15 @@ private fun TimelineRow(
                     val hit = vm.clipAt(channel.id, beat)
                     vm.selectedChannelId = channel.id
                     when (vm.tool) {
-                        Tool.Draw -> if (hit != null) vm.selectedClipId = hit.id else vm.placeClip(channel.id, beat)
+                        Tool.Draw -> when {
+                            hit?.isPattern == true -> {
+                                vm.selectedClipId = hit.id
+                                vm.editingClipId = hit.id
+                            }
+                            hit != null -> vm.selectedClipId = hit.id
+                            vm.project.channel(channel.id)?.instrument != null -> vm.createPattern(channel.id, beat)?.let { vm.editingClipId = it }
+                            else -> vm.placeClip(channel.id, beat)
+                        }
                         Tool.Select -> vm.selectedClipId = hit?.id
                         Tool.Erase -> hit?.let { vm.deleteClip(it.id) }
                     }
@@ -307,7 +335,7 @@ private fun TimelineRow(
                             vm.selectedClipId = it.id
                             key = "move${it.id}-${System.nanoTime()}"
                         }
-                        if (vm.tool == Tool.Draw && vm.clipAt(channel.id, beat) == null) vm.placeClip(channel.id, beat)
+                        if (vm.tool == Tool.Draw && vm.project.channel(channel.id)?.instrument == null && vm.clipAt(channel.id, beat) == null) vm.placeClip(channel.id, beat)
                         if (vm.tool == Tool.Erase) vm.clipAt(channel.id, beat)?.let { vm.deleteClip(it.id) }
                     },
                     onHorizontalDrag = { ch, dx ->
@@ -328,7 +356,7 @@ private fun TimelineRow(
                             }
                             Tool.Draw -> {
                                 val snapped = vm.snapBeat(beat)
-                                if (vm.clipAt(channel.id, snapped + 1e-6) == null) vm.placeClip(channel.id, snapped)
+                                if (vm.project.channel(channel.id)?.instrument == null && vm.clipAt(channel.id, snapped + 1e-6) == null) vm.placeClip(channel.id, snapped)
                             }
                             Tool.Erase -> vm.clipAt(channel.id, beat)?.let { vm.deleteClip(it.id) }
                         }
@@ -363,14 +391,15 @@ private fun TimelineRow(
         val pad = 3.dp.toPx()
         for (clip in clips) {
             val x0 = view.xOf(clip.startBeat)
-            val w = (vm.clipBeats(clip.sampleId) * view.pxPerBeat).toFloat()
+            val w = (vm.clipLength(clip) * view.pxPerBeat).toFloat()
             if (x0 > size.width || x0 + w < 0) continue
             val selected = clip.id == vm.selectedClipId
             val top = pad
             val h = size.height - 2 * pad
             drawRoundRect(color.copy(alpha = 0.30f), Offset(x0, top), Size(w, h), CornerRadius(4.dp.toPx()))
             drawRoundRect(color, Offset(x0, top), Size(w, 2.dp.toPx()), CornerRadius(2.dp.toPx()))
-            vm.waveforms[clip.sampleId]?.let { wave ->
+            clip.notes?.let { notes -> drawPatternNotes(notes, clip.lengthBeats, x0, top, w, size.height - 2 * pad, color) }
+            if (!clip.isPattern) vm.waveforms[clip.sampleId]?.let { wave ->
                 clipRect(x0, top, x0 + w, top + h) {
                     val mid = top + h * 0.58f
                     val amp = h * 0.38f
@@ -388,7 +417,7 @@ private fun TimelineRow(
             if (w > 28.dp.toPx()) {
                 clipRect(x0, top, x0 + w - 2, top + h) {
                     drawLabel(
-                        tm, vm.sampleName(clip.sampleId).substringBeforeLast('.'),
+                        tm, if (clip.isPattern) "${channel.name} pattern" else vm.sampleName(clip.sampleId).substringBeforeLast('.'),
                         Offset(x0 + 4.dp.toPx(), top + 3.dp.toPx()),
                         TextStyle(color = Pl8Colors.text, fontSize = 9.sp, fontWeight = FontWeight.Medium),
                     )

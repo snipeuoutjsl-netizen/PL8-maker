@@ -42,6 +42,14 @@ std::vector<int> ints(JNIEnv* env, jintArray a) {
     return copyArray<int>(env, a, &JNIEnv::GetIntArrayElements, &JNIEnv::ReleaseIntArrayElements);
 }
 
+std::vector<double> doubles(JNIEnv* env, jdoubleArray a) {
+    return copyArray<double>(env, a, &JNIEnv::GetDoubleArrayElements, &JNIEnv::ReleaseDoubleArrayElements);
+}
+
+std::vector<float> floats(JNIEnv* env, jfloatArray a) {
+    return copyArray<float>(env, a, &JNIEnv::GetFloatArrayElements, &JNIEnv::ReleaseFloatArrayElements);
+}
+
 }  // namespace
 
 #define FN(name) Java_com_pl8maker_audio_NativeEngine_##name
@@ -83,6 +91,77 @@ JNIEXPORT void JNICALL FN(setClips)(JNIEnv* env, jobject, jintArray channelIds, 
     clips.reserve(n);
     for (size_t i = 0; i < n; ++i) clips.push_back({ch[i], sm[i], st[i], gn[i]});
     engine().setClips(clips);
+}
+
+JNIEXPORT void JNICALL FN(setNotes)(JNIEnv* env, jobject, jintArray channelIds, jdoubleArray starts,
+                                    jdoubleArray lengths, jintArray pitches, jfloatArray velocities) {
+    auto ch = ints(env, channelIds);
+    auto st = doubles(env, starts);
+    auto ln = doubles(env, lengths);
+    auto pt = ints(env, pitches);
+    auto vl = floats(env, velocities);
+    const size_t n = std::min({ch.size(), st.size(), ln.size(), pt.size(), vl.size()});
+    std::vector<pl8::NoteSpec> notes;
+    notes.reserve(n);
+    for (size_t i = 0; i < n; ++i) notes.push_back({ch[i], st[i], ln[i], pt[i], vl[i]});
+    engine().setNotes(notes);
+}
+
+// p: root, transpose, fine, gain, attack, decay, sustain, release, start, end,
+//    oneShot, mono, glide
+JNIEXPORT void JNICALL FN(setSampler)(JNIEnv* env, jobject, jint channelId, jint sampleId, jfloatArray params,
+                                      jdoubleArray slices) {
+    auto p = floats(env, params);
+    if (p.size() < 13) return;
+    pl8::InstrumentSpec spec;
+    spec.type = pl8::InstrumentType::Sampler;
+    pl8::SamplerSpec& s = spec.sampler;
+    s.sampleId = sampleId;
+    s.rootNote = static_cast<int>(p[0]);
+    s.transpose = p[1];
+    s.fineCents = p[2];
+    s.gain = p[3];
+    s.attack = p[4];
+    s.decay = p[5];
+    s.sustain = p[6];
+    s.release = p[7];
+    s.start = p[8];
+    s.end = p[9];
+    s.oneShot = p[10] != 0.0f;
+    s.mono = p[11] != 0.0f;
+    s.glide = p[12];
+    s.slices = doubles(env, slices);
+    engine().setInstrument(channelId, spec);
+}
+
+JNIEXPORT void JNICALL FN(setDrumRack)(JNIEnv* env, jobject, jint channelId, jintArray sampleIds, jfloatArray gains,
+                                       jfloatArray pans, jfloatArray tunes, jintArray chokes) {
+    auto id = ints(env, sampleIds);
+    auto gn = floats(env, gains);
+    auto pn = floats(env, pans);
+    auto tn = floats(env, tunes);
+    auto ck = ints(env, chokes);
+    pl8::InstrumentSpec spec;
+    spec.type = pl8::InstrumentType::DrumRack;
+    for (size_t i = 0; i < spec.pads.size() && i < id.size() && i < gn.size() && i < pn.size() && i < tn.size() && i < ck.size(); ++i) {
+        spec.pads[i] = {id[i], gn[i], pn[i], tn[i], ck[i]};
+    }
+    engine().setInstrument(channelId, spec);
+}
+
+JNIEXPORT void JNICALL FN(clearInstrument)(JNIEnv*, jobject, jint channelId) {
+    engine().setInstrument(channelId, pl8::InstrumentSpec());
+}
+
+JNIEXPORT void JNICALL FN(liveNote)(JNIEnv*, jobject, jint channelId, jint pitch, jfloat velocity) {
+    engine().liveNote(channelId, pitch, velocity);
+}
+
+JNIEXPORT jdoubleArray JNICALL FN(detectSlices)(JNIEnv* env, jobject, jint sampleId, jint maxSlices) {
+    auto v = engine().detectSlices(sampleId, maxSlices);
+    jdoubleArray arr = env->NewDoubleArray(static_cast<jsize>(v.size()));
+    env->SetDoubleArrayRegion(arr, 0, static_cast<jsize>(v.size()), v.data());
+    return arr;
 }
 
 JNIEXPORT void JNICALL FN(setTempo)(JNIEnv*, jobject, jdouble bpm) { engine().setTempo(bpm); }

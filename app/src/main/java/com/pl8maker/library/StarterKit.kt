@@ -21,7 +21,7 @@ import kotlin.random.Random
  */
 object StarterKit {
     private const val SR = 48000
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun ensure(dir: File) {
         val marker = File(dir, ".kit-v$VERSION")
@@ -39,10 +39,19 @@ object StarterKit {
         write(dir, "Drums/Ride.wav", ride())
         write(dir, "Drums/Perc - Tom.wav", kick(0.3, 260.0, 160.0, 0.08))
 
-        write(dir, "Bass/Sub 808 - F.wav", sub(43.65, beat * 4))
-        write(dir, "Bass/Reese - F.wav", reese(43.65 * 2, beat * 4))
-        write(dir, "Bass/Growl Mid - F.wav", growl(43.65 * 2, beat * 2))
-        write(dir, "Bass/Pluck Bass - F.wav", pluck(listOf(43.65 * 2), 0.35, 900.0))
+        write(dir, "Bass/Sub 808 - D.wav", sub(36.708, beat * 4))
+        write(dir, "Bass/Sub Distorted - D.wav", heavy(BassDesign.subDistorted()))
+        write(dir, "Bass/Reese - D.wav", reese(73.416, beat * 4))
+        // Heavy dubstep / tearout mids (play them in a Sampler with root note F).
+        write(dir, "Bass/Growl Yoi - D.wav", heavy(BassDesign.growlYoi()))
+        write(dir, "Bass/Growl Talk - D.wav", heavy(BassDesign.growlTalk()))
+        write(dir, "Bass/Tearout Screech - D.wav", heavy(BassDesign.screech()))
+        write(dir, "Bass/Metal Bass - D.wav", heavy(BassDesign.metal()))
+        write(dir, "Bass/Riddim Wub - D.wav", heavy(BassDesign.riddim()))
+        write(dir, "Bass/Reese Tear - D.wav", heavy(BassDesign.reeseTear()))
+        write(dir, "Bass/Pluck Bass - D.wav", heavy(BassDesign.pluck()))
+        // Earlier kits were in F; the bass sounds are now in D.
+        File(dir, "Bass").listFiles { f -> f.name.endsWith(" - F.wav") }?.forEach { it.delete() }
 
         write(dir, "Synths/Supersaw Chord - Am.wav", supersaw(listOf(220.0, 261.63, 329.63, 440.0), beat * 8))
         write(dir, "Synths/Pluck - C.wav", pluck(listOf(523.25, 659.25, 783.99), 0.5, 3000.0))
@@ -182,25 +191,6 @@ object StarterKit {
         return normalize(Stereo(l, r), 0.85f)
     }
 
-    private fun growl(freq: Double, len: Double): Stereo {
-        val n = (len * SR).toInt()
-        val out = FloatArray(n)
-        val bp = Svf(800.0, 3.0)
-        var car = 0.0
-        var mod = 0.0
-        for (i in 0 until n) {
-            val t = i.toDouble() / SR
-            mod += 2 * PI * freq * 2 / SR
-            val index = 3.0 + 2.5 * sin(2 * PI * 4 * t)
-            car += 2 * PI * freq / SR
-            val x = sin(car + index * sin(mod))
-            bp.setCutoff(400.0 + 1400 * (0.5 + 0.5 * sin(2 * PI * 4 * t)))
-            val env = (1 - exp(-t / 0.004)) * fade(i, n, 0.05)
-            out[i] = (tanh(3 * (bp.band(x) * 1.5 + x * 0.4)) * env).toFloat()
-        }
-        return mono(normalize(out, 0.85f))
-    }
-
     private fun pluck(freqs: List<Double>, len: Double, bright: Double): Stereo {
         val n = (len * SR).toInt()
         val l = FloatArray(n)
@@ -302,6 +292,12 @@ object StarterKit {
 
     private class Stereo(val l: FloatArray, val r: FloatArray)
 
+    private fun heavy(s: BassDesign.Stereo): Stereo {
+        val l = FloatArray(s.l.size) { s.l[it].toFloat() }
+        val r = FloatArray(s.r.size) { s.r[it].toFloat() }
+        return Stereo(l, r)
+    }
+
     private fun mono(x: FloatArray) = Stereo(x, x)
 
     /** Short fade-out at the end so nothing clicks. */
@@ -376,15 +372,19 @@ object StarterKit {
         val stereo = s.r !== s.l
         val channels = if (stereo) 2 else 1
         val frames = s.l.size
-        val dataBytes = frames * channels * 2
+        val dataBytes = frames * channels * 3
         val b = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
         b.put("RIFF".toByteArray()).putInt(36 + dataBytes).put("WAVE".toByteArray())
         b.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(channels.toShort())
-        b.putInt(SR).putInt(SR * channels * 2).putShort((channels * 2).toShort()).putShort(16)
+        b.putInt(SR).putInt(SR * channels * 3).putShort((channels * 3).toShort()).putShort(24)
         b.put("data".toByteArray()).putInt(dataBytes)
+        fun put24(v: Float) {
+            val x = (v.coerceIn(-1f, 1f) * 8388607f).toInt()
+            b.put((x and 0xff).toByte()).put(((x shr 8) and 0xff).toByte()).put(((x shr 16) and 0xff).toByte())
+        }
         for (i in 0 until frames) {
-            b.putShort((s.l[i].coerceIn(-1f, 1f) * 32767).toInt().toShort())
-            if (stereo) b.putShort((s.r[i].coerceIn(-1f, 1f) * 32767).toInt().toShort())
+            put24(s.l[i])
+            if (stereo) put24(s.r[i])
         }
         FileOutputStream(f).use { it.write(b.array()) }
     }

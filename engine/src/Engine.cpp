@@ -20,14 +20,20 @@ struct GraphNode {
     int id;
     int parent;  // index into nodes, -1 for master
     ChannelParams* params;
+    ChannelState* state;
     std::vector<GraphClip> clips;
+    ResolvedInstrument instrument;
+    std::vector<NoteEvent> notes;  // sorted by start
 };
 
 struct RenderGraph {
     std::vector<GraphNode> nodes;  // parents before children
     std::vector<std::shared_ptr<ChannelParams>> paramsKeepAlive;
+    std::vector<std::shared_ptr<ChannelState>> statesKeepAlive;
     std::vector<std::shared_ptr<const SampleBuffer>> samplesKeepAlive;
+    std::vector<const SampleBuffer*> samplePtrs;  // sorted, for voice checks
     std::vector<float> buffers;      // per node: L block then R block
+    std::vector<float> scratch = std::vector<float>(2 * kMaxBlockFrames);
     std::vector<uint8_t> soloChain;  // per node scratch
     double samplesPerBeat = 0.0;
     bool loop = false;
@@ -37,6 +43,13 @@ struct RenderGraph {
 
     float* left(size_t i) { return &buffers[i * 2 * kMaxBlockFrames]; }
     float* right(size_t i) { return &buffers[i * 2 * kMaxBlockFrames + kMaxBlockFrames]; }
+
+    int indexOf(int channelId) const {
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (nodes[i].id == channelId) return static_cast<int>(i);
+        }
+        return -1;
+    }
 };
 
 struct PreviewState {
@@ -45,7 +58,9 @@ struct PreviewState {
 
 namespace {
 
-void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool live) {
+// Renders one block of the whole mix. `playing`: the timeline is running (clips
+// and notes are triggered). `live`: the device output, which updates meters.
+void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool playing, bool live) {
     const size_t n = g.nodes.size();
     if (n == 0) {
         std::memset(out, 0, sizeof(float) * frames * 2);
@@ -73,7 +88,8 @@ void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool live)
         float* L = g.left(ri);
         float* R = g.right(ri);
 
-        if (!anySolo || g.soloChain[ri]) {
+        const bool audible = !anySolo || g.soloChain[ri];
+        if (playing && audible) {
             for (const GraphClip& c : node.clips) {
                 const SampleBuffer* s = c.sample;
                 const int64_t clipEnd = c.start + s->frames;
@@ -97,7 +113,29 @@ void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool live)
             }
         }
 
+        // Instrument: start the notes that begin in this block, then render
+        // every sounding voice (also when stopped, for live playing and tails).
+        if (node.instrument.type != InstrumentType::None) {
+            ChannelState& st = *node.state;
+            if (playing) {
+                auto it = std::lower_bound(node.notes.begin(), node.notes.end(), pos,
+                                           [](const NoteEvent& n, int64_t p) { return n.start < p; });
+                for (; it != node.notes.end() && it->start < blockEnd; ++it) {
+                    noteOn(st, node.instrument, it->pitch, it->velocity, static_cast<int>(it->start - pos), it->end, true);
+                }
+            }
+            if (audible) {
+                renderVoices(st, pos, frames, L, R);
+            } else {
+                // Keep time moving for silenced voices, but don't hear them.
+                std::memset(g.scratch.data(), 0, sizeof(float) * 2 * kMaxBlockFrames);
+                renderVoices(st, pos, frames, g.scratch.data(), g.scratch.data() + kMaxBlockFrames);
+            }
+            if (live) node.params->voices.store(activeVoices(st), std::memory_order_relaxed);
+        }
+
         ChannelParams& p = *node.params;
+        ChannelState& sm = *node.state;
         const bool muted = p.mute.load(std::memory_order_relaxed);
         const float gain = muted ? 0.0f : p.gain.load(std::memory_order_relaxed);
         const float pan = std::clamp(p.pan.load(std::memory_order_relaxed), -1.0f, 1.0f);
@@ -105,33 +143,29 @@ void renderBlock(RenderGraph& g, int64_t pos, int frames, float* out, bool live)
         const float targetL = gain * std::min(1.0f, 1.0f - pan);
         const float targetR = gain * std::min(1.0f, 1.0f + pan);
 
+        // Fader moves are ramped over the block so they never click.
+        if (!sm.smoothInit) {
+            sm.smoothL = targetL;
+            sm.smoothR = targetR;
+            sm.smoothInit = true;
+        }
+        const float stepL = (targetL - sm.smoothL) / frames;
+        const float stepR = (targetR - sm.smoothR) / frames;
+        float gl = sm.smoothL, gr = sm.smoothR;
         float peakL = 0.0f, peakR = 0.0f;
+        for (int f = 0; f < frames; ++f) {
+            gl += stepL;
+            gr += stepR;
+            L[f] *= gl;
+            R[f] *= gr;
+            peakL = std::max(peakL, std::abs(L[f]));
+            peakR = std::max(peakR, std::abs(R[f]));
+        }
+        sm.smoothL = targetL;
+        sm.smoothR = targetR;
         if (live) {
-            if (!p.smoothInit) {
-                p.smoothL = targetL;
-                p.smoothR = targetR;
-                p.smoothInit = true;
-            }
-            const float stepL = (targetL - p.smoothL) / frames;
-            const float stepR = (targetR - p.smoothR) / frames;
-            float gl = p.smoothL, gr = p.smoothR;
-            for (int f = 0; f < frames; ++f) {
-                gl += stepL;
-                gr += stepR;
-                L[f] *= gl;
-                R[f] *= gr;
-                peakL = std::max(peakL, std::abs(L[f]));
-                peakR = std::max(peakR, std::abs(R[f]));
-            }
-            p.smoothL = targetL;
-            p.smoothR = targetR;
             if (peakL > p.peakL.load(std::memory_order_relaxed)) p.peakL.store(peakL, std::memory_order_relaxed);
             if (peakR > p.peakR.load(std::memory_order_relaxed)) p.peakR.store(peakR, std::memory_order_relaxed);
-        } else {
-            for (int f = 0; f < frames; ++f) {
-                L[f] *= targetL;
-                R[f] *= targetR;
-            }
         }
 
         if (node.parent >= 0) {
@@ -213,14 +247,18 @@ void Engine::setChannels(const std::vector<int>& ids, const std::vector<int>& pa
     std::lock_guard<std::mutex> lock(mu_);
     channelIds_ = ids;
     channelParents_ = parents;
-    for (int id : ids) paramsFor(id);
-    // Forget parameters of deleted channels (the graph keeps its own refs).
-    for (auto it = params_.begin(); it != params_.end();) {
-        if (std::find(ids.begin(), ids.end(), it->first) == ids.end()) {
-            it = params_.erase(it);
-        } else {
-            ++it;
-        }
+    for (int id : ids) {
+        paramsFor(id);
+        auto& st = states_[id];
+        if (!st) st = std::make_shared<ChannelState>();
+    }
+    // Forget deleted channels (the current graph keeps its own references
+    // until the audio thread lets go of it).
+    auto gone = [&ids](int id) { return std::find(ids.begin(), ids.end(), id) == ids.end(); };
+    for (auto it = params_.begin(); it != params_.end();) it = gone(it->first) ? params_.erase(it) : std::next(it);
+    for (auto it = states_.begin(); it != states_.end();) it = gone(it->first) ? states_.erase(it) : std::next(it);
+    for (auto it = instruments_.begin(); it != instruments_.end();) {
+        it = gone(it->first) ? instruments_.erase(it) : std::next(it);
     }
     rebuild();
 }
@@ -229,6 +267,67 @@ void Engine::setClips(const std::vector<ClipSpec>& clips) {
     std::lock_guard<std::mutex> lock(mu_);
     clips_ = clips;
     rebuild();
+}
+
+void Engine::setNotes(const std::vector<NoteSpec>& notes) {
+    std::lock_guard<std::mutex> lock(mu_);
+    notes_ = notes;
+    rebuild();
+}
+
+void Engine::setInstrument(int channelId, const InstrumentSpec& spec) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (spec.type == InstrumentType::None) {
+        instruments_.erase(channelId);
+    } else {
+        instruments_[channelId] = spec;
+    }
+    rebuild();
+}
+
+void Engine::liveNote(int channelId, int pitch, float velocity) {
+    std::lock_guard<std::mutex> lock(liveMu_);
+    liveQueue_.push(LiveNote{channelId, pitch, velocity});
+}
+
+int Engine::voiceCount(int channelId) {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = params_.find(channelId);
+    return it == params_.end() ? 0 : it->second->voices.load();
+}
+
+std::vector<double> Engine::detectSlices(int sampleId, int maxSlices) const {
+    std::shared_ptr<const SampleBuffer> s;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = samples_.find(sampleId);
+        if (it == samples_.end()) return {0.0};
+        s = it->second;
+    }
+    return detectTransients(*s, maxSlices);
+}
+
+double Engine::tailSecondsFor(const InstrumentSpec& spec) const {
+    // How long an instrument can keep sounding after a note ends.
+    if (spec.type == InstrumentType::Sampler) {
+        double t = spec.sampler.release;
+        if (spec.sampler.oneShot || !spec.sampler.slices.empty()) {
+            auto it = samples_.find(spec.sampler.sampleId);
+            if (it != samples_.end()) t = std::max(t, static_cast<double>(it->second->frames) / kEngineSampleRate * 4);
+        }
+        return t;
+    }
+    if (spec.type == InstrumentType::DrumRack) {
+        double t = 0.0;
+        for (const DrumPadSpec& p : spec.pads) {
+            auto it = samples_.find(p.sampleId);
+            if (it == samples_.end()) continue;
+            const double ratio = std::pow(2.0, p.tune / 12.0);
+            t = std::max(t, static_cast<double>(it->second->frames) / kEngineSampleRate / ratio);
+        }
+        return t;
+    }
+    return 0.0;
 }
 
 void Engine::setTempo(double bpm) {
@@ -267,7 +366,7 @@ void Engine::readPeak(int channelId, float* left, float* right) {
     *right = it->second->peakR.exchange(0.0f);
 }
 
-RenderGraph* Engine::buildGraph() const {
+RenderGraph* Engine::buildGraph(bool forExport) const {
     auto* g = new RenderGraph();
     g->samplesPerBeat = kEngineSampleRate * 60.0 / bpm_;
     g->loop = loopEnabled_;
@@ -287,10 +386,78 @@ RenderGraph* Engine::buildGraph() const {
             continue;  // only one root (the master)
         }
         auto pit = params_.find(id);
-        if (pit == params_.end()) continue;
+        auto sit = states_.find(id);
+        if (pit == params_.end() || sit == states_.end()) continue;
+        // An export renders with fresh voices so it never disturbs playback.
+        std::shared_ptr<ChannelState> state = forExport ? std::make_shared<ChannelState>() : sit->second;
         indexOf[id] = static_cast<int>(g->nodes.size());
         g->paramsKeepAlive.push_back(pit->second);
-        g->nodes.push_back(GraphNode{id, parentIndex, pit->second.get(), {}});
+        g->statesKeepAlive.push_back(state);
+        GraphNode node{id, parentIndex, pit->second.get(), state.get(), {}, {}, {}};
+
+        auto iit = instruments_.find(id);
+        if (iit != instruments_.end()) {
+            const InstrumentSpec& spec = iit->second;
+            ResolvedInstrument& r = node.instrument;
+            r.type = spec.type;
+            auto sample = [&](int sampleId) -> const SampleBuffer* {
+                auto it = samples_.find(sampleId);
+                if (it == samples_.end()) return nullptr;
+                g->samplesKeepAlive.push_back(it->second);
+                return it->second.get();
+            };
+            if (spec.type == InstrumentType::Sampler) {
+                const SamplerSpec& sp = spec.sampler;
+                r.sample = sample(sp.sampleId);
+                r.rootNote = sp.rootNote;
+                r.pitchOffset = sp.transpose + sp.fineCents / 100.0;
+                r.gain = sp.gain;
+                r.attack = sp.attack;
+                r.decay = sp.decay;
+                r.sustain = sp.sustain;
+                r.release = sp.release;
+                r.oneShot = sp.oneShot;
+                r.mono = sp.mono;
+                r.glide = sp.glide;
+                if (r.sample) {
+                    const int64_t n = r.sample->frames;
+                    r.startFrame = std::clamp<int64_t>(static_cast<int64_t>(sp.start * n), 0, n);
+                    r.endFrame = std::clamp<int64_t>(static_cast<int64_t>(sp.end * n), r.startFrame, n);
+                    for (double sl : sp.slices) {
+                        r.sliceStarts.push_back(std::clamp<int64_t>(static_cast<int64_t>(sl * n), 0, n));
+                    }
+                    std::sort(r.sliceStarts.begin(), r.sliceStarts.end());
+                }
+            } else if (spec.type == InstrumentType::DrumRack) {
+                for (int i = 0; i < kDrumPads; ++i) {
+                    const DrumPadSpec& ps = spec.pads[i];
+                    ResolvedPad& rp = r.pads[i];
+                    rp.sample = sample(ps.sampleId);
+                    const float pan = std::clamp(ps.pan, -1.0f, 1.0f);
+                    rp.gainL = ps.gain * std::min(1.0f, 1.0f - pan);
+                    rp.gainR = ps.gain * std::min(1.0f, 1.0f + pan);
+                    rp.ratio = std::pow(2.0, ps.tune / 12.0);
+                    rp.choke = ps.choke;
+                }
+            }
+        }
+        g->nodes.push_back(std::move(node));
+    }
+
+    for (const NoteSpec& ns : notes_) {
+        auto nit = indexOf.find(ns.channelId);
+        if (nit == indexOf.end()) continue;
+        GraphNode& node = g->nodes[nit->second];
+        if (node.instrument.type == InstrumentType::None) continue;
+        const int64_t start = static_cast<int64_t>(std::llround(std::max(0.0, ns.startBeat) * g->samplesPerBeat));
+        const int64_t end = start + std::max<int64_t>(1, static_cast<int64_t>(std::llround(ns.lengthBeats * g->samplesPerBeat)));
+        node.notes.push_back(NoteEvent{start, end, std::clamp(ns.pitch, 0, 127), std::clamp(ns.velocity, 0.0f, 1.0f)});
+        const double tail = tailSecondsFor(instruments_.at(ns.channelId));
+        g->songEnd = std::max(g->songEnd, end + static_cast<int64_t>(tail * kEngineSampleRate));
+    }
+    for (GraphNode& node : g->nodes) {
+        std::stable_sort(node.notes.begin(), node.notes.end(),
+                         [](const NoteEvent& a, const NoteEvent& b) { return a.start < b.start; });
     }
 
     for (const ClipSpec& c : clips_) {
@@ -303,13 +470,17 @@ RenderGraph* Engine::buildGraph() const {
         g->songEnd = std::max(g->songEnd, start + sit->second->frames);
     }
 
+    for (const auto& sp : g->samplesKeepAlive) g->samplePtrs.push_back(sp.get());
+    std::sort(g->samplePtrs.begin(), g->samplePtrs.end());
+    g->samplePtrs.erase(std::unique(g->samplePtrs.begin(), g->samplePtrs.end()), g->samplePtrs.end());
+
     g->buffers.assign(g->nodes.size() * 2 * kMaxBlockFrames, 0.0f);
     g->soloChain.assign(g->nodes.size(), 0);
     return g;
 }
 
 void Engine::rebuild() {
-    graphBox_.publish(buildGraph());
+    graphBox_.publish(buildGraph(false));
     previewBox_.collect();
 }
 
@@ -322,6 +493,7 @@ double Engine::songLengthBeats() const {
         if (sit == samples_.end()) continue;
         end = std::max(end, std::max(0.0, c.startBeat) + sit->second->frames / spb);
     }
+    for (const NoteSpec& n : notes_) end = std::max(end, n.startBeat + n.lengthBeats);
     return end;
 }
 
@@ -372,22 +544,53 @@ void Engine::process(float* out, int frames) {
         seekRequestBeats_.store(-1.0, std::memory_order_relaxed);
     }
 
-    int done = 0;
-    int64_t ipos = static_cast<int64_t>(pos);
-    if (g != nullptr && playing_.load(std::memory_order_relaxed)) {
-        while (done < frames) {
-            int n = std::min(frames - done, kMaxBlockFrames);
-            if (g->loop && ipos < g->loopEnd) n = static_cast<int>(std::min<int64_t>(n, g->loopEnd - ipos));
-            renderBlock(*g, ipos, n, out + done * 2, true);
-            ipos += n;
-            done += n;
-            if (g->loop && ipos >= g->loopEnd) ipos = g->loopStart;
-        }
-        positionSamples_.store(static_cast<double>(ipos), std::memory_order_relaxed);
-    } else {
+    if (g == nullptr) {
         std::memset(out, 0, sizeof(float) * frames * 2);
-        positionSamples_.store(pos, std::memory_order_relaxed);
+        return;
     }
+    auto releaseAll = [g](bool fast) {
+        for (GraphNode& n : g->nodes) releaseSequenced(*n.state, fast);
+    };
+    if (graphChanged) {
+        // Voices must not outlive the samples they play.
+        for (GraphNode& n : g->nodes) dropVoicesNotIn(*n.state, g->samplePtrs);
+    }
+
+    // Notes played live (keys, pads, MIDI keyboard).
+    LiveNote ev;
+    while (liveQueue_.pop(ev)) {
+        const int idx = g->indexOf(ev.channelId);
+        if (idx < 0) continue;
+        GraphNode& n = g->nodes[idx];
+        if (ev.velocity > 0.0f) {
+            noteOn(*n.state, n.instrument, ev.pitch, ev.velocity, 0, kNever, false);
+        } else {
+            noteOff(*n.state, n.instrument, ev.pitch);
+        }
+    }
+
+    const bool playing = playing_.load(std::memory_order_relaxed);
+    int64_t ipos = static_cast<int64_t>(pos);
+    if (wasPlaying_ && !playing) releaseAll(false);                 // stopped: let notes ring out
+    if (wasPlaying_ && playing && ipos != expectedPos_) releaseAll(true);  // jumped
+
+    int done = 0;
+    while (done < frames) {
+        int n = std::min(frames - done, kMaxBlockFrames);
+        if (playing && g->loop && ipos < g->loopEnd) n = static_cast<int>(std::min<int64_t>(n, g->loopEnd - ipos));
+        renderBlock(*g, ipos, n, out + done * 2, playing, true);
+        done += n;
+        if (playing) {
+            ipos += n;
+            if (g->loop && ipos >= g->loopEnd) {
+                ipos = g->loopStart;
+                releaseAll(true);
+            }
+        }
+    }
+    positionSamples_.store(playing ? static_cast<double>(ipos) : pos, std::memory_order_relaxed);
+    expectedPos_ = ipos;
+    wasPlaying_ = playing;
 
     // Browser preview plays on top of the mix.
     bool previewChanged = false;
@@ -469,7 +672,7 @@ bool Engine::exportWav(FILE* file, ExportFormat format, double tailSeconds) {
         // Snapshot the project; rendering then runs without holding the lock,
         // so the app stays responsive during a long export.
         std::lock_guard<std::mutex> lock(mu_);
-        g.reset(buildGraph());
+        g.reset(buildGraph(true));
     }
     g->loop = false;
     const int64_t total = g->songEnd + static_cast<int64_t>(std::max(0.0, tailSeconds) * kEngineSampleRate);
@@ -487,7 +690,7 @@ bool Engine::exportWav(FILE* file, ExportFormat format, double tailSeconds) {
 
     for (int64_t pos = 0; pos < total; pos += kMaxBlockFrames) {
         const int n = static_cast<int>(std::min<int64_t>(kMaxBlockFrames, total - pos));
-        renderBlock(*g, pos, n, block.data(), false);
+        renderBlock(*g, pos, n, block.data(), true, false);
         size_t len = 0;
         for (int i = 0; i < n * 2; ++i) {
             const float v = block[i];

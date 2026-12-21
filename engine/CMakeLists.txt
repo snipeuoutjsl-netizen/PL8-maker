@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(pl8_core STATIC
     src/Engine.cpp
     src/Resampler.cpp
+    src/Instruments.cpp
 )
 target_include_directories(pl8_core PUBLIC include)
 if(NOT MSVC)

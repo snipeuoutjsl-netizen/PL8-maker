@@ -1,5 +1,6 @@
 package com.pl8maker.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.math.pow
 
@@ -20,6 +21,8 @@ data class Channel(
     val solo: Boolean = false,
     /** Sub-channels hidden in the channel list. */
     val collapsed: Boolean = false,
+    /** Plays the notes of pattern clips on this channel. */
+    val instrument: Instrument? = null,
 ) {
     val isMaster: Boolean get() = parentId == null
 }
@@ -32,14 +35,105 @@ data class SampleRef(
     val name: String,
 )
 
+/**
+ * Something placed on the timeline: either an audio clip (one sample) or a
+ * pattern clip (notes for the channel's instrument).
+ */
 @Serializable
 data class Clip(
     val id: Int,
     val channelId: Int,
-    val sampleId: Int,
+    /** The sample an audio clip plays; -1 for a pattern clip. */
+    val sampleId: Int = -1,
     val startBeat: Double,
     val gainDb: Float = 0f,
+    /** Notes of a pattern clip (null for audio clips). */
+    val notes: List<Note>? = null,
+    /** Length of a pattern clip in beats. */
+    val lengthBeats: Double = 4.0,
+) {
+    val isPattern: Boolean get() = notes != null
+}
+
+/** A note inside a pattern clip. Times are in beats from the clip's start. */
+@Serializable
+data class Note(
+    val pitch: Int,
+    val start: Double,
+    val length: Double,
+    val velocity: Float = 0.8f,
 )
+
+@Serializable
+sealed class Instrument
+
+/** One sample played across the keyboard, or chopped into slices. */
+@Serializable
+@SerialName("sampler")
+data class Sampler(
+    val sampleId: Int? = null,
+    /** The note that plays the sample at its recorded pitch. */
+    val rootNote: Int = 60,
+    val transpose: Float = 0f,
+    val fineCents: Float = 0f,
+    val gainDb: Float = 0f,
+    val attack: Float = 0.002f,
+    val decay: Float = 0f,
+    val sustain: Float = 1f,
+    val release: Float = 0.05f,
+    val start: Float = 0f,
+    val end: Float = 1f,
+    val mode: SamplerMode = SamplerMode.Keys,
+    val mono: Boolean = false,
+    val glide: Float = 0.08f,
+    val sliceBy: SliceBy = SliceBy.Hits,
+    val sliceCount: Int = 8,
+    /** Slice start points (0..1), filled in when [mode] is Slices. */
+    val slices: List<Double> = emptyList(),
+) : Instrument()
+
+enum class SamplerMode { Keys, OneShot, Slices }
+enum class SliceBy { Hits, Equal }
+
+/** 16 pads; note 36 (C1) plays pad 1, 37 pad 2, and so on. */
+@Serializable
+@SerialName("drums")
+data class DrumRack(val pads: List<Pad> = List(16) { Pad() }) : Instrument()
+
+@Serializable
+data class Pad(
+    val sampleId: Int? = null,
+    val name: String = "",
+    val gainDb: Float = 0f,
+    val pan: Float = 0f,
+    val tune: Float = 0f,
+    /** Pads with the same non-zero group cut each other off (closed hat stops open hat). */
+    val choke: Int = 0,
+)
+
+const val DRUM_BASE_NOTE = 36
+
+private val noteNames = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+/** "C3" for 60, like Ableton and FL Studio. */
+fun noteName(pitch: Int): String = noteNames[((pitch % 12) + 12) % 12] + (pitch / 12 - 2)
+
+private val keyInName = Regex("""(?:^|[\s_\-(\[])([A-G])([#b♯♭]?)(?:m|min|maj)?(?=$|[\s_\-)\]])""")
+
+/**
+ * The root note written in a sample's file name, e.g. "Growl - D.wav", "bass_F#m"
+ * or "Pad (Eb)". Sample packs rarely say the octave, so the note is placed in the
+ * middle octave (C3–B3): play that key to hear the sample at its own pitch.
+ * Returns null when the name has no key.
+ */
+fun rootNoteFromName(fileName: String): Int? {
+    val m = keyInName.findAll(fileName.substringBeforeLast('.')).lastOrNull() ?: return null
+    val base = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11).getValue(m.groupValues[1][0])
+    val accidental = when (m.groupValues[2]) { "#", "♯" -> 1; "b", "♭" -> -1; else -> 0 }
+    return 60 + ((base + accidental) % 12 + 12) % 12
+}
+
+fun isBlackKey(pitch: Int): Boolean = (((pitch % 12) + 12) % 12) in setOf(1, 3, 6, 8, 10)
 
 @Serializable
 data class Project(
@@ -57,6 +151,19 @@ data class Project(
     fun channel(id: Int): Channel? = channels.firstOrNull { it.id == id }
     fun children(id: Int): List<Channel> = channels.filter { it.parentId == id }
     fun sample(id: Int): SampleRef? = samples.firstOrNull { it.id == id }
+
+    /** Every sample the track needs: clips plus instruments. */
+    fun usedSampleIds(): Set<Int> {
+        val ids = clips.filter { !it.isPattern }.map { it.sampleId }.toMutableSet()
+        for (c in channels) {
+            when (val inst = c.instrument) {
+                is Sampler -> inst.sampleId?.let { ids += it }
+                is DrumRack -> inst.pads.mapNotNullTo(ids) { it.sampleId }
+                null -> {}
+            }
+        }
+        return ids
+    }
 
     /** Channels in display order: each parent followed by its sub-channels. */
     fun ordered(): List<Pair<Channel, Int>> {

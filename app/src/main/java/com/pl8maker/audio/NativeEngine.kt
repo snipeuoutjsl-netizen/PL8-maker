@@ -17,6 +17,24 @@ object NativeEngine {
     /** Parents must come before their children; Master (id 0) has parent -1. */
     external fun setChannels(ids: IntArray, parents: IntArray)
     external fun setClips(channelIds: IntArray, sampleIds: IntArray, startBeats: DoubleArray, gains: FloatArray)
+    /** Notes on the timeline, in beats from the start of the song. */
+    external fun setNotes(channelIds: IntArray, startBeats: DoubleArray, lengthBeats: DoubleArray, pitches: IntArray, velocities: FloatArray)
+
+    /**
+     * [params]: root, transpose, fine, gain, attack, decay, sustain, release,
+     * start, end, oneShot (0/1), mono (0/1), glide. [slices]: slice starts 0..1,
+     * empty for normal (pitched) playback.
+     */
+    external fun setSampler(channelId: Int, sampleId: Int, params: FloatArray, slices: DoubleArray)
+    external fun setDrumRack(channelId: Int, sampleIds: IntArray, gains: FloatArray, pans: FloatArray, tunes: FloatArray, chokes: IntArray)
+    external fun clearInstrument(channelId: Int)
+
+    /** Plays a note right now; velocity 0 releases it. Safe from any thread. */
+    external fun liveNote(channelId: Int, pitch: Int, velocity: Float)
+
+    /** Slice points (0..1) at the hits in a loaded sample. */
+    external fun detectSlices(sampleId: Int, maxSlices: Int): DoubleArray
+
     external fun setTempo(bpm: Double)
     external fun setLoop(enabled: Boolean, startBeat: Double, endBeat: Double)
     external fun setChannelParams(id: Int, gain: Float, pan: Float, mute: Boolean, solo: Boolean)

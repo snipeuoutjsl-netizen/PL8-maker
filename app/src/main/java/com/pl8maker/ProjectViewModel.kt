@@ -17,6 +17,15 @@ import com.pl8maker.library.BrowserEntry
 import com.pl8maker.library.SampleLibrary
 import com.pl8maker.model.Channel
 import com.pl8maker.model.Clip
+import com.pl8maker.model.DRUM_BASE_NOTE
+import com.pl8maker.model.rootNoteFromName
+import com.pl8maker.model.DrumRack
+import com.pl8maker.model.Instrument
+import com.pl8maker.model.Note
+import com.pl8maker.model.Pad
+import com.pl8maker.model.Sampler
+import com.pl8maker.model.SamplerMode
+import com.pl8maker.model.SliceBy
 import com.pl8maker.model.MASTER_ID
 import com.pl8maker.model.Palette
 import com.pl8maker.model.Project
@@ -138,6 +147,7 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     private fun syncAll() {
         val p = project
         syncStructure(p)
+        p.channels.forEach(::syncInstrument)
         syncClips(p)
         NativeEngine.setTempo(p.bpm)
         NativeEngine.setLoop(p.loopEnabled, p.loopStartBeat, p.loopEndBeat)
@@ -157,12 +167,59 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun syncClips(p: Project) {
+        val audio = p.clips.filter { !it.isPattern }
         NativeEngine.setClips(
-            p.clips.map { it.channelId }.toIntArray(),
-            p.clips.map { it.sampleId }.toIntArray(),
-            p.clips.map { it.startBeat }.toDoubleArray(),
-            p.clips.map { dbToGain(it.gainDb) }.toFloatArray(),
+            audio.map { it.channelId }.toIntArray(),
+            audio.map { it.sampleId }.toIntArray(),
+            audio.map { it.startBeat }.toDoubleArray(),
+            audio.map { dbToGain(it.gainDb) }.toFloatArray(),
         )
+        // Pattern clips become one list of notes in song time; notes past the
+        // end of their clip are cut off there.
+        val ch = ArrayList<Int>()
+        val st = ArrayList<Double>()
+        val ln = ArrayList<Double>()
+        val pt = ArrayList<Int>()
+        val vl = ArrayList<Float>()
+        for (clip in p.clips) {
+            val notes = clip.notes ?: continue
+            val gain = dbToGain(clip.gainDb)
+            for (n in notes) {
+                if (n.start >= clip.lengthBeats) continue
+                ch += clip.channelId
+                st += clip.startBeat + n.start
+                ln += minOf(n.length, clip.lengthBeats - n.start)
+                pt += n.pitch
+                vl += (n.velocity * gain).coerceIn(0f, 1f)
+            }
+        }
+        NativeEngine.setNotes(ch.toIntArray(), st.toDoubleArray(), ln.toDoubleArray(), pt.toIntArray(), vl.toFloatArray())
+    }
+
+    private fun syncInstrument(c: Channel) {
+        when (val inst = c.instrument) {
+            null -> NativeEngine.clearInstrument(c.id)
+            is Sampler -> NativeEngine.setSampler(
+                c.id,
+                inst.sampleId ?: -1,
+                floatArrayOf(
+                    inst.rootNote.toFloat(), inst.transpose, inst.fineCents, dbToGain(inst.gainDb),
+                    inst.attack, inst.decay, inst.sustain, inst.release, inst.start, inst.end,
+                    if (inst.mode == SamplerMode.OneShot || inst.mode == SamplerMode.Slices) 1f else 0f,
+                    if (inst.mono && inst.mode == SamplerMode.Keys) 1f else 0f,
+                    inst.glide,
+                ),
+                if (inst.mode == SamplerMode.Slices) inst.slices.toDoubleArray() else DoubleArray(0),
+            )
+            is DrumRack -> NativeEngine.setDrumRack(
+                c.id,
+                inst.pads.map { it.sampleId ?: -1 }.toIntArray(),
+                inst.pads.map { dbToGain(it.gainDb) }.toFloatArray(),
+                inst.pads.map { it.pan }.toFloatArray(),
+                inst.pads.map { it.tune }.toFloatArray(),
+                inst.pads.map { it.choke }.toIntArray(),
+            )
+        }
     }
 
     /**
@@ -186,12 +243,13 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     private fun apply(old: Project, new: Project) {
         project = new
         val structureChanged = old.channels.map { it.id to it.parentId } != new.channels.map { it.id to it.parentId }
+        val before = old.channels.associateBy { it.id }
         if (structureChanged) {
             syncStructure(new)
         } else if (old.channels != new.channels) {
-            val before = old.channels.associateBy { it.id }
             new.channels.filter { before[it.id] != it }.forEach(::syncParams)
         }
+        new.channels.filter { before[it.id]?.instrument != it.instrument }.forEach(::syncInstrument)
         if (old.clips != new.clips || structureChanged) syncClips(new)
         if (old.bpm != new.bpm) NativeEngine.setTempo(new.bpm)
         if (old.loopEnabled != new.loopEnabled || old.loopStartBeat != new.loopStartBeat || old.loopEndBeat != new.loopEndBeat) {
@@ -374,9 +432,9 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     fun stopPreview() = NativeEngine.stopPreview()
 
     private fun unloadIfUnused(sampleId: Int) {
-        if (project.clips.any { it.sampleId == sampleId }) return
-        if (undoStack.any { s -> s.clips.any { it.sampleId == sampleId } }) return
-        if (redoStack.any { s -> s.clips.any { it.sampleId == sampleId } }) return
+        if (sampleId in project.usedSampleIds()) return
+        if (undoStack.any { sampleId in it.usedSampleIds() }) return
+        if (redoStack.any { sampleId in it.usedSampleIds() }) return
         val key = loadedByUri.entries.firstOrNull { it.value == sampleId }?.key ?: return
         loadedByUri.remove(key)
         pendingNames.remove(sampleId)
@@ -399,6 +457,7 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
                     sampleSeconds[id] = seconds
                     waveforms[id] = overview
                     if (previewWhenReady && brush?.sampleId == id) NativeEngine.preview(id)
+                    refreshSlicesFor(id)
                 }.onFailure {
                     message = "Couldn't open ${SampleLibrary.displayNameOf(uri)}: ${it.message ?: "unknown error"}"
                 }
@@ -410,6 +469,9 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Length of a sample in beats at the current tempo. */
     fun clipBeats(sampleId: Int): Double = (sampleSeconds[sampleId] ?: 0.5) * project.bpm / 60.0
+
+    /** Length of a clip on the timeline, in beats. */
+    fun clipLength(clip: Clip): Double = if (clip.isPattern) clip.lengthBeats else clipBeats(clip.sampleId)
 
     fun snapBeat(beat: Double): Double = max(0.0, floor(beat / snap.beats) * snap.beats)
 
@@ -441,7 +503,7 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clipAt(channelId: Int, beat: Double): Clip? =
-        project.clips.lastOrNull { it.channelId == channelId && beat >= it.startBeat && beat < it.startBeat + clipBeats(it.sampleId) }
+        project.clips.lastOrNull { it.channelId == channelId && beat >= it.startBeat && beat < it.startBeat + clipLength(it) }
 
     fun moveClip(clipId: Int, startBeat: Double, coalesce: String) = update(coalesce) { p ->
         p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(startBeat = max(0.0, startBeat)) else it })
@@ -451,7 +513,7 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
 
     fun duplicateClip(clipId: Int) = update { p ->
         val c = p.clips.firstOrNull { it.id == clipId } ?: return@update p
-        val len = clipBeats(c.sampleId)
+        val len = clipLength(c)
         // Next grid position after the clip ends.
         val start = kotlin.math.ceil((c.startBeat + len) / snap.beats - 1e-9) * snap.beats
         val copy = c.copy(id = p.nextId, startBeat = start)
@@ -464,7 +526,203 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectBrushFromClip(clip: Clip) {
+        if (clip.isPattern) return
         brush = Brush(clip.sampleId, sampleName(clip.sampleId))
+    }
+
+    // ---- Instruments --------------------------------------------------------
+
+    /** Pattern clip open in the piano roll. */
+    var editingClipId by mutableStateOf<Int?>(null)
+
+    fun setInstrument(channelId: Int, instrument: Instrument?) =
+        editChannel(channelId) { it.copy(instrument = instrument) }
+
+    /** Changes the channel's instrument; slider drags become one undo step. */
+    fun editSampler(channelId: Int, coalesce: String? = null, change: (Sampler) -> Sampler) =
+        editChannel(channelId, coalesce = coalesce?.let { "smp$channelId$it" }) { c ->
+            val s = c.instrument as? Sampler ?: return@editChannel c
+            c.copy(instrument = change(s))
+        }
+
+    fun editPad(channelId: Int, pad: Int, coalesce: String? = null, change: (Pad) -> Pad) =
+        editChannel(channelId, coalesce = coalesce?.let { "pad$channelId-$pad$it" }) { c ->
+            val r = c.instrument as? DrumRack ?: return@editChannel c
+            c.copy(instrument = r.copy(pads = r.pads.mapIndexed { i, p -> if (i == pad) change(p) else p }))
+        }
+
+    /**
+     * Makes sure the brush sample is part of the track (so it is saved and
+     * stays loaded) and returns its id, or null with a hint if there's none.
+     */
+    private fun adoptBrush(): Brush? {
+        val b = brush
+        if (b == null) {
+            message = "Pick a sound in the Samples tab first."
+            return null
+        }
+        if (project.sample(b.sampleId) == null) {
+            val (name, uri) = pendingNames[b.sampleId] ?: return null
+            update { p -> p.copy(samples = p.samples + SampleRef(b.sampleId, uri, name)) }
+            pendingNames.remove(b.sampleId)
+        }
+        return b
+    }
+
+    fun loadBrushIntoSampler(channelId: Int) {
+        val b = adoptBrush() ?: return
+        editSampler(channelId) { s ->
+            s.copy(
+                sampleId = b.sampleId, start = 0f, end = 1f,
+                rootNote = rootNoteFromName(b.name) ?: s.rootNote,
+                slices = slicesFor(b.sampleId, s.sliceBy, s.sliceCount),
+            )
+        }
+    }
+
+    fun loadBrushIntoPad(channelId: Int, pad: Int) {
+        val b = adoptBrush() ?: return
+        editPad(channelId, pad) { it.copy(sampleId = b.sampleId, name = b.name.substringBeforeLast('.')) }
+        playNote(channelId, DRUM_BASE_NOTE + pad, 0.9f)
+    }
+
+    /** Fills empty pads with the starter kit, in a typical EDM layout. */
+    fun fillPadsWithStarterKit(channelId: Int) {
+        val dir = File(library.starterDir, "Drums")
+        val layout = listOf(
+            "Kick - Punchy" to 0, "Snare" to 0, "Clap" to 0, "Hat - Closed" to 1,
+            "Hat - Open" to 1, "Ride" to 0, "Perc - Tom" to 0, "Kick - Long Tail" to 0,
+        )
+        val ids = layout.map { (name, _) ->
+            val uri = Uri.fromFile(File(dir, "$name.wav")).toString()
+            loadedByUri[uri] ?: nextSampleId++.also { id ->
+                loadedByUri[uri] = id
+                loadIntoEngine(id, Uri.parse(uri))
+            }
+        }
+        update { p ->
+            val known = p.samples.map { it.id }.toSet()
+            val newRefs = layout.mapIndexedNotNull { i, (name, _) ->
+                if (ids[i] in known) null else SampleRef(ids[i], Uri.fromFile(File(dir, "$name.wav")).toString(), "$name.wav")
+            }
+            p.copy(
+                samples = p.samples + newRefs,
+                channels = p.channels.map { c ->
+                    val r = c.instrument as? DrumRack
+                    if (c.id != channelId || r == null) c else c.copy(instrument = r.copy(pads = r.pads.mapIndexed { i, pad ->
+                        if (pad.sampleId != null || i >= layout.size) pad
+                        else pad.copy(sampleId = ids[i], name = layout[i].first, choke = layout[i].second)
+                    }))
+                },
+            )
+        }
+    }
+
+    fun setSamplerMode(channelId: Int, mode: SamplerMode) = editSampler(channelId) { s ->
+        s.copy(mode = mode, slices = if (mode == SamplerMode.Slices) slicesFor(s.sampleId, s.sliceBy, s.sliceCount) else s.slices)
+    }
+
+    fun setSlicing(channelId: Int, by: SliceBy, count: Int) = editSampler(channelId) { s ->
+        s.copy(sliceBy = by, sliceCount = count, slices = slicesFor(s.sampleId, by, count))
+    }
+
+    private fun slicesFor(sampleId: Int?, by: SliceBy, count: Int): List<Double> = when {
+        sampleId == null -> emptyList()
+        by == SliceBy.Equal -> List(count) { it.toDouble() / count }
+        sampleSeconds[sampleId] == null -> emptyList()  // filled in once loaded
+        else -> NativeEngine.detectSlices(sampleId, count).toList()
+    }
+
+    /** Slices by hits can only be found once the sample has loaded. */
+    private fun refreshSlicesFor(sampleId: Int) {
+        val stale = project.channels.filter { c ->
+            val s = c.instrument as? Sampler
+            s != null && s.sampleId == sampleId && s.mode == SamplerMode.Slices && s.slices.isEmpty()
+        }
+        if (stale.isEmpty()) return
+        val old = project
+        apply(old, old.copy(channels = old.channels.map { c ->
+            val s = c.instrument as? Sampler
+            if (c in stale && s != null) c.copy(instrument = s.copy(slices = slicesFor(sampleId, s.sliceBy, s.sliceCount))) else c
+        }))
+    }
+
+    // ---- Playing live -------------------------------------------------------
+
+    private val heldNotes = mutableMapOf<Pair<Int, Int>, Double>()  // (channel, pitch) -> start position
+    var recording by mutableStateOf(false)
+
+    /** Plays a note on a channel now (on-screen keys, pads, MIDI keyboard). */
+    fun playNote(channelId: Int, pitch: Int, velocity: Float) {
+        NativeEngine.liveNote(channelId, pitch, velocity)
+        heldNotes[channelId to pitch] = NativeEngine.getPosition()
+    }
+
+    fun releaseNote(channelId: Int, pitch: Int) {
+        NativeEngine.liveNote(channelId, pitch, 0f)
+        val start = heldNotes.remove(channelId to pitch) ?: return
+        if (recording && NativeEngine.isPlaying()) recordNote(channelId, pitch, start, NativeEngine.getPosition())
+    }
+
+    /** Notes from a MIDI keyboard go to the selected channel. */
+    fun midiNote(pitch: Int, velocity: Float) {
+        val ch = midiTargetChannel() ?: return
+        if (velocity > 0f) playNote(ch, pitch, velocity) else releaseNote(ch, pitch)
+    }
+
+    private fun midiTargetChannel(): Int? {
+        editingClipId?.let { id -> project.clips.firstOrNull { it.id == id }?.let { return it.channelId } }
+        return project.channel(selectedChannelId)?.takeIf { it.instrument != null }?.id
+    }
+
+    /** Adds a played note to the pattern open in the piano roll (or under the playhead). */
+    private fun recordNote(channelId: Int, pitch: Int, startPos: Double, endPos: Double) {
+        val clip = project.clips.firstOrNull { it.id == editingClipId && it.channelId == channelId }
+            ?: project.clips.firstOrNull { it.channelId == channelId && it.isPattern && startPos >= it.startBeat && startPos < it.startBeat + it.lengthBeats }
+            ?: return
+        val len = clip.lengthBeats
+        // Fold into the clip (it may be looping) and snap the start to the grid.
+        var start = ((startPos - clip.startBeat) % len + len) % len
+        start = kotlin.math.round(start / snap.beats) * snap.beats
+        if (start >= len) start -= len
+        var length = endPos - startPos
+        if (length <= 0) length += project.loopEndBeat - project.loopStartBeat
+        length = max(snap.beats / 2, kotlin.math.round(length / snap.beats) * snap.beats).coerceAtLeast(0.0625)
+        val vel = 0.8f
+        editNotes(clip.id) { it + Note(pitch, start, length, vel) }
+    }
+
+    // ---- Pattern clips ------------------------------------------------------
+
+    /** Draw tool on an instrument channel: a new, empty one-bar pattern. */
+    fun createPattern(channelId: Int, beat: Double): Int? {
+        val bar = project.beatsPerBar.toDouble()
+        val start = max(0.0, floor(beat / bar) * bar)
+        if (clipAt(channelId, start + 1e-6) != null) return null
+        var id: Int? = null
+        update { p ->
+            val clip = Clip(id = p.nextId, channelId = channelId, startBeat = start, notes = emptyList(), lengthBeats = bar)
+            id = clip.id
+            p.copy(clips = p.clips + clip, nextId = p.nextId + 1)
+        }
+        selectedClipId = id
+        selectedChannelId = channelId
+        return id
+    }
+
+    fun editNotes(clipId: Int, coalesce: String? = null, change: (List<Note>) -> List<Note>) = update(coalesce) { p ->
+        p.copy(clips = p.clips.map { c -> if (c.id == clipId && c.notes != null) c.copy(notes = change(c.notes)) else c })
+    }
+
+    fun setPatternLength(clipId: Int, beats: Double) = update { p ->
+        p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(lengthBeats = beats.coerceIn(0.25, 256.0)) else it })
+    }
+
+    /** Loops the transport around a clip and plays it. */
+    fun loopClip(clip: Clip) {
+        setLoop(true, clip.startBeat, clip.startBeat + clipLength(clip))
+        seek(clip.startBeat)
+        if (!NativeEngine.isPlaying()) togglePlay()
     }
 
     // ---- Library ----------------------------------------------------------

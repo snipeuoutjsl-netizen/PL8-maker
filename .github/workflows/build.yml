@@ -60,4 +60,4 @@ jobs:
             --title "PL8 maker: latest ${GITHUB_REF_NAME} build" \
             --notes "Build ${GITHUB_RUN_NUMBER}: ${notes}
 
-Already have PL8 maker? Open its menu and choose Check for updates. First install: download the .apk below on your phone, open it, and allow installing from your browser if asked."
+          Already have PL8 maker? Open its menu and choose Check for updates. First install: download the .apk below on your phone, open it, and allow installing from your browser if asked."

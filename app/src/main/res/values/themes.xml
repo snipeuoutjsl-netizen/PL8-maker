@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.PL8" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pl8_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="pl8_background">#FF121418</color>
+    <color name="pl8_icon_bg">#FF121418</color>
+</resources>

@@ -1,0 +1,56 @@
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  engine-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test the audio engine (with ThreadSanitizer)
+        run: |
+          cmake -S engine -B build/engine -DPL8_SANITIZE=thread
+          cmake --build build/engine -j
+          ctest --test-dir build/engine --output-on-failure
+
+  apk:
+    runs-on: ubuntu-latest
+    needs: engine-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install NDK and CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" > /dev/null
+      - name: Build
+        run: ./gradlew assembleRelease --console=plain
+      - name: Rename APK
+        run: |
+          short=$(git rev-parse --short HEAD)
+          cp app/build/outputs/apk/release/app-release.apk "PL8-maker-${short}.apk"
+          echo "APK=PL8-maker-${short}.apk" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PL8-maker-apk
+          path: ${{ env.APK }}
+      # Every push publishes the newest build as a pre-release named after its
+      # branch, so you can download it on your phone from the Releases page.
+      - name: Publish to Releases
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" "$APK" --prerelease --target "$GITHUB_SHA" \
+            --title "PL8 maker: latest ${GITHUB_REF_NAME} build" \
+            --notes "Built from $(git rev-parse --short HEAD). On your phone: download the .apk below, open it, and allow installing from your browser if asked."

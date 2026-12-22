@@ -82,7 +82,7 @@ import com.pl8maker.Tool
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-private enum class Panel(val label: String) { Samples("Samples"), Mixer("Mixer"), Channel("Channel") }
+private enum class Panel(val label: String) { Samples("Samples"), Instrument("Instrument"), Mixer("Mixer"), Channel("Channel") }
 
 @Composable
 fun PL8App(vm: ProjectViewModel) {
@@ -138,6 +138,7 @@ fun PL8App(vm: ProjectViewModel) {
                 val m = Modifier.fillMaxWidth().height(panelHeight)
                 when (panel) {
                     Panel.Samples -> BrowserPanel(vm, m)
+                    Panel.Instrument -> InstrumentPanel(vm, m)
                     Panel.Mixer -> MixerPanel(vm, m)
                     Panel.Channel -> ChannelPanel(vm, m)
                 }
@@ -161,6 +162,7 @@ fun PL8App(vm: ProjectViewModel) {
         onDismiss = { showExport = false },
     )
     if (vm.exportProgress >= 0f) ExportProgress(vm.exportProgress)
+    PianoRoll(vm)
     UpdateDialog(updates)
     if (showHelp) HelpDialog {
         markHelpSeen(context)
@@ -231,6 +233,15 @@ private fun TransportBar(vm: ProjectViewModel, onExport: () -> Unit, onHelp: () 
                     onClick = { menu = false; onCheckUpdates() },
                 )
                 DropdownMenuItem(text = { Text(vm.audioInfo.ifEmpty { "Audio output" }, color = Pl8Colors.textDim, fontSize = 12.sp) }, onClick = { menu = false })
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (vm.midiDevices.isEmpty()) "No MIDI keyboard connected" else "MIDI: " + vm.midiDevices.joinToString(),
+                            color = Pl8Colors.textDim, fontSize = 12.sp,
+                        )
+                    },
+                    onClick = { menu = false },
+                )
             }
         }
     }
@@ -319,6 +330,15 @@ private fun ClipBar(vm: ProjectViewModel) {
         Modifier.fillMaxWidth().background(Pl8Colors.surfaceHigh).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (clip.isPattern) {
+            Pill("Edit notes", selected = true) { vm.editingClipId = clip.id }
+            Spacer(Modifier.width(6.dp))
+            Text("${clip.notes.orEmpty().size} notes", fontSize = 11.sp, color = Pl8Colors.textDim)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { vm.duplicateClip(clip.id) }) { Icon(Icons.Default.ContentCopy, "Duplicate", tint = Pl8Colors.text) }
+            IconButton(onClick = { vm.deleteClip(clip.id) }) { Icon(Icons.Default.Delete, "Delete clip", tint = Pl8Colors.meterHigh) }
+            return@Row
+        }
         Text(
             vm.sampleName(clip.sampleId).substringBeforeLast('.'), fontSize = 12.sp, color = Pl8Colors.text,
             maxLines = 1, modifier = Modifier.widthIn(max = 120.dp),

@@ -45,6 +45,22 @@ PL8 maker to install apps. Builds are numbered; the menu shows yours.
 - **Export.** WAV at 48 kHz in 24-bit, 32-bit float or 16-bit (dithered).
 - **Autosave.** Your track is saved as you work.
 
+## What's in stage 2
+
+- **Instrument tab**: give any channel a **Sampler** or a **Drum Rack**.
+  - Sampler: trim the start and end on the waveform, Keys / One-shot / Slices
+    (chops a loop at its hits, or equally), root key (read from names like "Growl - D"),
+    transpose, attack/decay/sustain/release, mono with glide.
+  - Drum Rack: 16 pads, each with volume, pan, tune and a choke group; "Fill with Starter Kit".
+  - Multi-touch keys (slide between keys; lower on a key plays louder) and pads.
+- **Piano roll**: with an instrument, the Draw tool makes patterns. Tap to add a note,
+  tap to delete, drag to move, drag the right end to resize, drag the velocity lane;
+  1–8 bar patterns, loop-play and record.
+- **MIDI keyboards** over USB or Bluetooth play the selected channel and record into the piano roll.
+- **Sidechain** on any channel: ducks to the kick (or any channel or group), with amount and
+  release; works from a muted "ghost kick".
+- **Starter kit bass sounds** rebuilt heavier, all in D.
+
 ### Audio quality and headphones
 
 The engine runs in 32-bit float at 48 kHz. Imported samples at other rates are converted with a
@@ -56,11 +72,19 @@ for listening and mixing, but Bluetooth itself adds roughly 150–250 ms of dela
 
 ## Roadmap
 
-1. ✅ Core: engine, channel tree, samples, timeline, mixer, WAV export
-2. Beat making: drum rack, piano roll, sampler with pitch/slicing, MIDI keyboards
-3. Sound design: built-in wavetable synth (a stand-in for Serum, which doesn't run on Android)
-4. Mixing: EQ, compressor, sidechain, OTT-style multiband, reverb, delay, distortion, limiter, automation
-5. Polish: stem export, MP3/FLAC export, presets, project files you can share
+1. ✅ Core: engine, channel tree, samples, timeline, mixer, WAV export, in-app updates
+2. ✅ Beat making: sampler (keys, one-shot, slices, glide), drum rack, piano roll,
+   on-screen keys and pads, USB/Bluetooth MIDI keyboards, sidechain, heavy bass kit in D
+3. Foundation (so later features don't need big rewrites):
+   - effect chains on every channel, group and Master, with permanent IDs for every knob (for automation)
+   - full audio clips: trim, fades, reverse, gain, pitch, and a warp setting
+   - multiple songs, each in its own folder with copies of its samples; versioned save files
+   - delay compensation for look-ahead effects
+4. Mixing: EQ, compressor, OTT-style multiband, distortion, reverb, delay, limiter, automation lanes
+5. Routing and recording: warping loops to tempo, sends/returns, resampling a channel into
+   another, recording audio from a mic or interface
+6. Sound design: built-in wavetable synth (a stand-in for Serum, which doesn't run on Android)
+7. Polish: stem export, MP3/FLAC export, presets
 
 ## Project layout
 

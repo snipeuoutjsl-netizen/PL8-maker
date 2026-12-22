@@ -648,7 +648,26 @@ void Engine::process(float* out, int frames) {
     if (wasPlaying_ && !playing) releaseAll(false);                 // stopped: let notes ring out
     if (wasPlaying_ && playing && ipos != expectedPos_) releaseAll(true);  // jumped
 
-    int done = 0;
+    // Stopped with nothing sounding: output silence without mixing every
+    // channel, so an idle app costs next to no battery.
+    bool silent = !playing;
+    if (silent) {
+        for (const GraphNode& n : g->nodes) {
+            if (n.instrument.type != InstrumentType::None && activeVoices(*n.state) > 0) {
+                silent = false;
+                break;
+            }
+        }
+    }
+    if (silent) {
+        std::memset(out, 0, sizeof(float) * frames * 2);
+        for (GraphNode& n : g->nodes) {
+            n.state->scGain = 1.0f;
+            n.params->voices.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    int done = silent ? frames : 0;
     while (done < frames) {
         int n = std::min(frames - done, kMaxBlockFrames);
         if (playing && g->loop && ipos < g->loopEnd) n = static_cast<int>(std::min<int64_t>(n, g->loopEnd - ipos));

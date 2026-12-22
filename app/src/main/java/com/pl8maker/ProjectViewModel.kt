@@ -15,6 +15,7 @@ import com.pl8maker.audio.NativeEngine
 import com.pl8maker.audio.SampleDecoder
 import com.pl8maker.library.BrowserEntry
 import com.pl8maker.library.SampleLibrary
+import com.pl8maker.midi.MidiInput
 import com.pl8maker.model.Channel
 import com.pl8maker.model.Clip
 import com.pl8maker.model.DRUM_BASE_NOTE
@@ -130,6 +131,7 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        midi.stop()
         NativeEngine.stop()
         NativeEngine.stopAudio()
         saveNow()
@@ -631,6 +633,11 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A new sampler starts with the selected sound, if there is one. */
+    fun loadBrushIntoSamplerIfAny(channelId: Int) {
+        if (brush != null) loadBrushIntoSampler(channelId)
+    }
+
     fun loadBrushIntoPad(channelId: Int, pad: Int) {
         val b = adoptBrush() ?: return
         editPad(channelId, pad) { it.copy(sampleId = b.sampleId, name = b.name.substringBeforeLast('.')) }
@@ -715,11 +722,31 @@ class ProjectViewModel(app: Application) : AndroidViewModel(app) {
         if (recording && NativeEngine.isPlaying()) recordNote(channelId, pitch, start, NativeEngine.getPosition())
     }
 
-    /** Notes from a MIDI keyboard go to the selected channel. */
+    /**
+     * Notes from a MIDI keyboard go to the channel in the piano roll, or the
+     * selected channel. Called on the MIDI thread: the sound starts right
+     * away, and the bookkeeping (for recording) follows on the main thread.
+     */
     fun midiNote(pitch: Int, velocity: Float) {
         val ch = midiTargetChannel() ?: return
-        if (velocity > 0f) playNote(ch, pitch, velocity) else releaseNote(ch, pitch)
+        NativeEngine.liveNote(ch, pitch, velocity)
+        val pos = NativeEngine.getPosition()
+        viewModelScope.launch(Dispatchers.Main) {
+            if (velocity > 0f) {
+                heldNotes[ch to pitch] = pos
+            } else {
+                val start = heldNotes.remove(ch to pitch) ?: return@launch
+                if (recording && NativeEngine.isPlaying()) recordNote(ch, pitch, start, pos)
+            }
+        }
     }
+
+    /** Names of connected MIDI keyboards, for the menu. */
+    var midiDevices by mutableStateOf<List<String>>(emptyList())
+    private val midi = MidiInput(app, ::midiNote) { names ->
+        if (names.size > midiDevices.size) message = "MIDI keyboard connected: ${names.last()}"
+        midiDevices = names
+    }.also { it.start() }
 
     private fun midiTargetChannel(): Int? {
         editingClipId?.let { id -> project.clips.firstOrNull { it.id == id }?.let { return it.channelId } }
